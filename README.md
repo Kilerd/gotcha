@@ -1297,9 +1297,11 @@ The server settings are their own extractor, `State<ServerConfig>`; `State<Confi
 still gives you both at once and derefs to your config.
 
 Configuration supports:
-- Environment variable resolution inside values: `${ENV_VAR}`. An unset variable resolves to
-  an empty string.
-- Path variable resolution: `${app.database.name}`. A missing path resolves to an empty string.
+- Environment variable resolution inside values: `${ENV_VAR}`. By default (lenient mode), an unset
+  variable resolves to an empty string; opt into strict mode with `.strict_config_vars(true)` or
+  `ConfigBuilder::strict_vars()` to fail on missing variables instead.
+- Path variable resolution: `${app.database.name}`. By default, a missing path resolves to an empty
+  string; strict mode fails on missing, non-string, or circular paths.
 - Profile-based overrides via `GOTCHA_ACTIVE_PROFILE` environment variable
 - Environment overrides with the `APP_` prefix, where `__` separates nested sections:
 
@@ -1404,6 +1406,78 @@ let app = Gotcha::new().load_config(|| async {
 ```
 
 The same loader also works in a `GotchaApp::config()` override.
+
+#### Strict variable substitution
+
+By default, variable substitution uses `mofa`'s lenient processors so existing applications keep
+their exact behavior: unset placeholders resolve to `""`. To catch missing environment variables at
+startup (rather than silently loading empty strings), opt into strict mode:
+
+```rust,no_run
+use gotcha::config::{ConfigBuilder, ConfigWrapper};
+use gotcha::{EmptyConfig, Gotcha};
+
+// On the builder's automatic / `with_*` configuration sources:
+let app = Gotcha::new().strict_config_vars(true);
+
+// Or on a `ConfigBuilder` directly (inside `build_config`, `load_config`, or standalone):
+let config: ConfigWrapper<EmptyConfig> = ConfigBuilder::standard()
+    .strict_vars()
+    .build()
+    .expect("all referenced variables are set");
+```
+
+In strict mode:
+- `${VAR}` fails if `VAR` is unset or not valid UTF-8.
+- `${VAR:-default}` and `${VAR:-}` supply an explicit fallback used when `VAR` is unset or empty
+  (defaults may nest other placeholders, e.g. `${PRIMARY_HOST:-${FALLBACK_HOST:-127.0.0.1}}`).
+- `${path.to.key}` and `${path.to.key:-default}` resolve configuration paths and fail when the path
+  is missing, points to a non-string value, or forms a cycle.
+- Resolved environment variable values are not re-scanned for further `${...}` placeholders.
+- Error messages name each missing variable and its configuration path, and never include values.
+
+Note the variable-name difference between the two modes:
+
+| mode | environment variable pattern | path segment pattern | missing variable |
+|---|---|---|---|
+| lenient (default, `mofa`) | `[A-Z]+(_[A-Z]+)*` (letters only) | `[a-z]+(_[a-z]+)*` (letters only) | resolves to `""` |
+| strict (`strict_vars` / `strict_config_vars(true)`) | `[A-Z][A-Z0-9_]*` (digits allowed) | `[a-z][a-z0-9_]*` (digits allowed) | fails configuration load |
+
+Lenient mode leaves placeholders containing digits (such as `${S3_BUCKET}`) untouched, while strict
+mode resolves them.
+
+#### Redacting secrets
+
+`ConfigWrapper<T>`'s `Debug` implementation prints `[server]` and redacts `app` as `***`, so
+logging the wrapper never exposes application settings. Wrap sensitive fields in `Secret<T>` so
+formatting `config.app` or `State<YourConfig>` (extracted via `#[config]`) redacts them as well:
+
+```rust
+use gotcha::prelude::*;
+
+#[config]
+#[derive(Clone, Debug, Deserialize)]
+struct AppConfig {
+    app_name: String,
+    api_key: Secret<String>,
+}
+
+let config: AppConfig = gotcha::config::toml::from_str(
+    r#"
+    app_name = "demo"
+    api_key = "test-placeholder-token"
+    "#,
+)
+.expect("config deserializes");
+
+assert_eq!(config.api_key.expose(), "test-placeholder-token");
+assert_eq!(format!("{}", config.api_key), "***");
+assert!(!format!("{config:?}").contains("test-placeholder-token"));
+```
+
+`Secret<T>` deserializes transparently from `T`, prints `***` for both `Debug` and `Display`, and
+intentionally omits `Serialize` and `Deref`; read the inner value explicitly with `.expose()` or
+`.into_inner()`.
 
 ### Background Work
 

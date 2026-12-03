@@ -16,6 +16,24 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   preserves JSON Schema Draft 2020-12 keywords valid in 3.1 (`contentMediaType`, `contentEncoding`,
   `contentSchema`, `anyOf` nullability, numeric exclusive bounds, and schema `examples`).
   ([#218](https://github.com/Kilerd/gotcha/pull/218))
+- Opt-in strict variable substitution via `ConfigBuilder::strict_vars()` and
+  `Gotcha::strict_config_vars(bool)` (defaults to `false` / lenient to preserve `0.5.x` behavior).
+  When enabled, unset `${VAR}` environment variables and missing, non-string, or circular
+  `${path.to.key}` configuration references fail loading with the variable name and configuration
+  path (and no values). Supports explicit fallbacks with `${VAR:-default}`, `${VAR:-}`, and
+  `${path:-default}` (used when unset or empty). Strict mode accepts digits in names
+  (`[A-Z][A-Z0-9_]*` and `[a-z][a-z0-9_]*`), whereas the default lenient mode continues to delegate
+  to `mofa`'s built-in processors (`[A-Z]+(_[A-Z]+)*` and `[a-z]+(_[a-z]+)*`) unchanged.
+- `gotcha::config::Secret<T>` (re-exported at `gotcha::Secret` and `gotcha::prelude::Secret`) for
+  sensitive configuration fields. Deserializes transparently from `T`, always formats as `***` for
+  `Debug` and `Display`, omits `Serialize` and `Deref`, and exposes the inner value explicitly via
+  `expose()` and `into_inner()`.
+
+### Changed
+
+- `ConfigWrapper<T>` now implements `Debug` manually to print `server` and redact `app` as `***`
+  (without requiring `T: Debug`), preventing accidental secret leaks when logging a
+  `ConfigWrapper`.
 
 ## [0.5.3] - 2026-11-09
 
@@ -462,6 +480,7 @@ CI, test, documentation and refactoring changes with no visible effect are omitt
 
 Changes before 0.5.0 are in [MIGRATION.md](MIGRATION.md) and the git history.
 
+[Unreleased]: https://github.com/Kilerd/gotcha/compare/v0.5.3...HEAD
 [0.5.3]: https://github.com/Kilerd/gotcha/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/Kilerd/gotcha/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Kilerd/gotcha/compare/v0.5.0...v0.5.1

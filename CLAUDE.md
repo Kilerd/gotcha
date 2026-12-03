@@ -91,8 +91,8 @@ The framework uses Cargo features for modular functionality:
 
 ### Configuration System
 - Uses `mofa` crate for advanced configuration loading
-- Supports environment variable resolution (`${ENV_VAR}`)
-- Supports path variable resolution: `${database.name}` reads `database.name` from the root of the merged configuration
+- Supports environment variable resolution (`${ENV_VAR}`) and path variable resolution (`${database.name}` reading from the root of the merged configuration). Default lenient mode uses `mofa`'s processors (unset values become `""`, letter-only names); opt into strict mode with `Gotcha::strict_config_vars(true)` or `ConfigBuilder::strict_vars()` to fail on missing variables, support `${VAR:-default}` / `${VAR:-}`, and allow digits in names (`[A-Z][A-Z0-9_]*`, `[a-z][a-z0-9_]*`)
+- `ConfigWrapper<T>` redacts `app` as `***` in `Debug`, and `gotcha::Secret<T>` redacts individual sensitive fields in both `Debug` and `Display`
 - Profile-based configuration via `GOTCHA_ACTIVE_PROFILE` environment variable
 - Configuration files located in `configurations/` directory:
   - `application.toml` - Base configuration

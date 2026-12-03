@@ -26,7 +26,7 @@ pub use axum::middleware;
 pub use axum::response::sse::{self, Event, KeepAlive, Sse};
 pub use axum::response::IntoResponse as Responder;
 pub use axum_macros::debug_handler;
-pub use config::{ConfigErrorPolicy, ConfigWrapper, ServerConfig};
+pub use config::{ConfigErrorPolicy, ConfigWrapper, Secret, ServerConfig};
 pub use either::Either;
 pub use routing::{delete, get, head, on, options, patch, post, put, trace, MethodRouter};
 
