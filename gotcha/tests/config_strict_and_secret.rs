@@ -88,8 +88,14 @@ token = "${GOTCHA_STRICT_TEST_SVC}"
     assert!(error.contains("GOTCHA_STRICT_TEST_SVC"), "array missing var name expected: {error}");
     assert!(error.contains("services[0].token"), "array element config path expected: {error}");
 
-    assert!(!error.contains("fake-present-value-must-not-leak"), "resolved env value leaked into error: {error}");
-    assert!(!error.contains("fake-literal-secret-must-not-leak"), "unrelated config value leaked into error: {error}");
+    assert!(
+        !error.contains("fake-present-value-must-not-leak"),
+        "resolved env value leaked into error: {error}"
+    );
+    assert!(
+        !error.contains("fake-literal-secret-must-not-leak"),
+        "unrelated config value leaked into error: {error}"
+    );
 }
 
 #[test]
@@ -190,7 +196,11 @@ target = "${s3_v2.endpoint}/files"
 
 #[test]
 fn strict_mode_validates_path_variables_missing_type_and_cycles() {
-    if !in_child("strict_mode_validates_path_variables_missing_type_and_cycles", &[("GOTCHA_STRICT_TEST_HOST", "db.internal")], &[]) {
+    if !in_child(
+        "strict_mode_validates_path_variables_missing_type_and_cycles",
+        &[("GOTCHA_STRICT_TEST_HOST", "db.internal")],
+        &[],
+    ) {
         return;
     }
 
@@ -319,7 +329,10 @@ async fn gotcha_strict_config_vars_controls_startup_and_respects_policy_and_over
         .listen_on(addr)
         .await
         .unwrap_err();
-    assert!(matches!(err, GotchaError::Bind { .. }), "strict_config_vars(false) should restore lenient: {err}");
+    assert!(
+        matches!(err, GotchaError::Bind { .. }),
+        "strict_config_vars(false) should restore lenient: {err}"
+    );
 
     // Strict missing-var errors go through `ConfigErrorPolicy`.
     let err = Gotcha::new()
@@ -329,7 +342,10 @@ async fn gotcha_strict_config_vars_controls_startup_and_respects_policy_and_over
         .listen_on(addr)
         .await
         .unwrap_err();
-    assert!(matches!(err, GotchaError::Bind { .. }), "fallback policy should catch strict config error: {err}");
+    assert!(
+        matches!(err, GotchaError::Bind { .. }),
+        "fallback policy should catch strict config error: {err}"
+    );
 
     // An `APP_*` override replaces the placeholder before substitution runs, so strict mode passes.
     let err = Gotcha::new()
@@ -440,7 +456,10 @@ async fn secret_and_config_wrapper_redact_sensitive_values_in_debug_and_display(
     let wrapper_pretty = format!("{wrapper:#?}");
     assert!(!wrapper_debug.contains(FAKE_TOKEN), "ConfigWrapper Debug leaked secret: {wrapper_debug}");
     assert!(!wrapper_debug.contains(FAKE_OVERRIDE), "ConfigWrapper Debug leaked env secret: {wrapper_debug}");
-    assert!(!wrapper_pretty.contains(FAKE_TOKEN), "ConfigWrapper pretty Debug leaked secret: {wrapper_pretty}");
+    assert!(
+        !wrapper_pretty.contains(FAKE_TOKEN),
+        "ConfigWrapper pretty Debug leaked secret: {wrapper_pretty}"
+    );
     assert!(wrapper_debug.contains("127.0.0.1"), "{wrapper_debug}");
     assert!(wrapper_debug.contains("3000"), "{wrapper_debug}");
     assert!(wrapper_debug.contains("app: ***"), "{wrapper_debug}");

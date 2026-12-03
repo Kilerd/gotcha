@@ -153,7 +153,8 @@ impl<'a> Resolver<'a> {
 
     fn expand_str(&mut self, input: &str, config_path: &str, depth: usize) -> Option<String> {
         if depth > MAX_NESTING_DEPTH {
-            self.errors.push(format!("variable substitution exceeded maximum nesting depth at '{config_path}'"));
+            self.errors
+                .push(format!("variable substitution exceeded maximum nesting depth at '{config_path}'"));
             return None;
         }
 
@@ -215,7 +216,8 @@ impl<'a> Resolver<'a> {
                 }
             },
             Err(VarError::NotUnicode(_)) => {
-                self.errors.push(format!("environment variable '{name}' referenced at '{config_path}' is not valid UTF-8"));
+                self.errors
+                    .push(format!("environment variable '{name}' referenced at '{config_path}' is not valid UTF-8"));
                 None
             }
         }
@@ -228,7 +230,8 @@ impl<'a> Resolver<'a> {
                 PathState::Failed => None,
                 PathState::InProgress => {
                     let cycle = self.format_cycle(target_path);
-                    self.errors.push(format!("circular configuration variable reference '{cycle}' at '{config_path}'"));
+                    self.errors
+                        .push(format!("circular configuration variable reference '{cycle}' at '{config_path}'"));
                     None
                 }
             };
@@ -238,7 +241,8 @@ impl<'a> Resolver<'a> {
             None => match default {
                 Some(default_expr) => self.expand_str(default_expr, config_path, depth + 1),
                 None => {
-                    self.errors.push(format!("missing configuration path '{target_path}' referenced at '{config_path}'"));
+                    self.errors
+                        .push(format!("missing configuration path '{target_path}' referenced at '{config_path}'"));
                     None
                 }
             },
@@ -405,7 +409,7 @@ mod tests {
                 kind: VarKind::Env,
                 name: "OUTER",
                 default: Some("${INNER:-fallback}"),
-                len: 27,
+                len: "${OUTER:-${INNER:-fallback}}".len(),
             })
         );
     }
