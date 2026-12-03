@@ -10,10 +10,12 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
 - Configurable OpenAPI output version via `OpenApiVersion` (`V3_1`, `V3_2`), `Gotcha::openapi_version`,
   `GotchaRouter::openapi_version`, and `GotchaApp::openapi_version`. Defaults to `OpenApiVersion::V3_2`
   (`"3.2.0"`), preserving existing output. Selecting `OpenApiVersion::V3_1` emits `"3.1.0"` for both
-  `into_openapi()` and `/openapi.json`, omits OpenAPI 3.2-only fields (`MediaType.itemSchema`, root `$self`,
-  and `discriminator.defaultMapping`), prunes components referenced only by omitted `itemSchema` entries,
-  and preserves JSON Schema Draft 2020-12 keywords valid in 3.1 (`contentMediaType`, `contentEncoding`,
+  `into_openapi()` and `/openapi.json`, strips OpenAPI 3.2-only fields (`MediaType.itemSchema`, root
+  `$self`, `discriminator.defaultMapping`, and `xml.nodeType`) after `.openapi(..)` transforms, prunes
+  components registered only for omitted `itemSchema` entries without leaving dangling `$ref`s, and
+  preserves JSON Schema Draft 2020-12 keywords valid in 3.1 (`contentMediaType`, `contentEncoding`,
   `contentSchema`, `anyOf` nullability, numeric exclusive bounds, and schema `examples`).
+  ([#218](https://github.com/Kilerd/gotcha/pull/218))
 
 ## [0.5.3] - 2026-11-09
 

@@ -1,3 +1,10 @@
+//! OpenAPI output version selection and OpenAPI 3.2 → 3.1 downgrade helpers.
+//!
+//! Maintenance note: the downgrade traversal below covers every OpenAPI 3.2-only field modeled by
+//! `oas 0.3` (plus JSON Schema extras such as root `$self`, `discriminator.defaultMapping`, and
+//! `xml.nodeType`). When upgrading `oas` to `0.4+` (which adds typed fields for more 3.2
+//! constructs), audit and extend `downgrade_*` accordingly.
+
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -22,9 +29,10 @@ pub enum OpenApiVersion {
     /// Keeps JSON Schema Draft 2020-12 constructs shared by 3.1 and 3.2 — including `anyOf`
     /// nullability, numeric exclusive bounds, schema `examples`, `$ref` siblings, `prefixItems`,
     /// `unevaluatedProperties`, and `contentMediaType` / `contentEncoding` / `contentSchema` —
-    /// and omits OpenAPI 3.2-only fields (`MediaType::itemSchema`, root `$self`, and
-    /// `discriminator.defaultMapping`). Component schemas that were only referenced by omitted
-    /// `itemSchema` entries are pruned unless referenced elsewhere in the final document.
+    /// and omits OpenAPI 3.2-only fields (`MediaType::itemSchema`, root `$self`,
+    /// `discriminator.defaultMapping`, and `xml.nodeType`), including fields introduced by
+    /// `.openapi(..)` transforms. Component schemas registered only for omitted `itemSchema`
+    /// entries are pruned unless referenced elsewhere in the final document.
     V3_1,
     /// OpenAPI 3.2.0 (`"3.2.0"`), the default.
     #[default]
@@ -49,14 +57,18 @@ impl fmt::Display for OpenApiVersion {
 
 /// Apply `version` to `spec`, omitting OpenAPI 3.2-only fields when targeting 3.1.
 ///
-/// Any component schema names referenced by omitted `itemSchema` entries are recorded in `dropped`
-/// so [`super::drop_removed_response_schemas`] can prune components that nothing else in the final
-/// document references (including after user `.openapi(..)` transforms).
-pub(crate) fn apply_version(spec: &mut OpenAPIV3, version: OpenApiVersion, dropped: &mut BTreeSet<String>) {
-    spec.openapi = version.as_str().to_owned();
+/// Runs after user `.openapi(..)` transforms so 3.2-only fields introduced by either Gotcha or a
+/// transform (`$self`, `MediaType.itemSchema`, `discriminator.defaultMapping`, `xml.nodeType`) are
+/// stripped before final schema pruning. Any component schema names referenced by omitted
+/// `itemSchema` entries are recorded in `dropped_items` so [`super::drop_removed_response_schemas`]
+/// can prune item-only components that nothing else in the final document references.
+pub(crate) fn apply_version(spec: &mut OpenAPIV3, version: OpenApiVersion, dropped_items: &mut BTreeSet<String>) {
     match version {
         OpenApiVersion::V3_2 => {}
-        OpenApiVersion::V3_1 => downgrade_to_3_1(spec, dropped),
+        OpenApiVersion::V3_1 => {
+            spec.openapi = version.as_str().to_owned();
+            downgrade_to_3_1(spec, dropped_items);
+        }
     }
 }
 
@@ -255,8 +267,12 @@ fn downgrade_schema_value(value: &mut SchemaValue) {
         // `discriminator.defaultMapping` was introduced in OpenAPI 3.2.0.
         discriminator.remove("defaultMapping");
     }
+    if let Some(Value::Object(xml)) = schema.extras.get_mut("xml") {
+        // `xml.nodeType` was introduced in OpenAPI 3.2.0.
+        xml.remove("nodeType");
+    }
     for (key, child) in &mut schema.extras {
-        if key == "discriminator" {
+        if matches!(key.as_str(), "discriminator" | "xml") {
             continue;
         }
         downgrade_schema_extra(key, child);
@@ -303,8 +319,11 @@ fn downgrade_schema_json(value: &mut Value) {
     if let Some(Value::Object(discriminator)) = object.get_mut("discriminator") {
         discriminator.remove("defaultMapping");
     }
+    if let Some(Value::Object(xml)) = object.get_mut("xml") {
+        xml.remove("nodeType");
+    }
     for (key, child) in object.iter_mut() {
-        if key == "discriminator" {
+        if matches!(key.as_str(), "discriminator" | "xml") {
             continue;
         }
         downgrade_schema_extra(key, child);
@@ -382,10 +401,23 @@ mod tests {
                             content_media_type: Some("application/octet-stream".into()),
                             content_encoding: Some("base64".into()),
                             content_schema: Some(Box::new(Schema::object().into())),
-                            extras: BTreeMap::from([(
-                                "discriminator".into(),
-                                json!({"propertyName": "kind", "defaultMapping": "#/components/schemas/Fallback"}),
-                            )]),
+                            extras: BTreeMap::from([
+                                (
+                                    "discriminator".into(),
+                                    json!({"propertyName": "kind", "defaultMapping": "#/components/schemas/Fallback"}),
+                                ),
+                                ("xml".into(), json!({"name": "payload", "nodeType": "element"})),
+                                (
+                                    "properties".into(),
+                                    json!({
+                                        "nested": {
+                                            "type": "object",
+                                            "discriminator": {"propertyName": "variant", "defaultMapping": "#/components/schemas/Default"},
+                                            "xml": {"name": "nested", "nodeType": "attribute"}
+                                        }
+                                    }),
+                                ),
+                            ]),
                             ..Schema::default()
                         }
                         .into(),
@@ -421,5 +453,8 @@ mod tests {
         assert_eq!(payload["contentEncoding"], "base64");
         assert_eq!(payload["contentSchema"], json!({"type": "object"}));
         assert_eq!(payload["discriminator"], json!({"propertyName": "kind"}));
+        assert_eq!(payload["xml"], json!({"name": "payload"}));
+        assert_eq!(payload["properties"]["nested"]["discriminator"], json!({"propertyName": "variant"}));
+        assert_eq!(payload["properties"]["nested"]["xml"], json!({"name": "nested"}));
     }
 }

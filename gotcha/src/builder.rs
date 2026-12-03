@@ -1162,8 +1162,10 @@ where
     /// ```
     ///
     /// The version applies to the whole application, so `nest` and `merge` keep the parent's
-    /// value, and the last call wins. Version conversion runs before [`Self::openapi`]
-    /// transforms, which see the selected version and can still override any field.
+    /// value, and the last call wins. `spec.openapi` is set before [`Self::openapi`] transforms
+    /// run so transforms see the target version; when targeting 3.1, 3.2-only fields (including
+    /// any introduced by transforms) are stripped after transforms and before final schema
+    /// pruning.
     #[cfg(feature = "openapi")]
     pub fn openapi_version(mut self, version: crate::OpenApiVersion) -> Self {
         self.router = self.router.openapi_version(version);

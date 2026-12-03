@@ -18,7 +18,7 @@ use gotcha::oas::Schema;
 use gotcha::openapi::Binary;
 use gotcha::{
     api, ConfigWrapper, EmptyConfig, Event, Gotcha, GotchaApp, GotchaContext, GotchaResult, GotchaRouter, Json, Multipart, OpenApiEndpoints, OpenApiVersion,
-    Path, Query, Schematic, Sse, WebSocketUpgrade,
+    Path, Query, Responsible, Schematic, Sse, WebSocketUpgrade,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -159,6 +159,42 @@ struct StreamRecord {
     line: String,
 }
 
+/// Inferred response type whose `200` entry is overridden by `WireSummary`, yet it stays in
+/// `components.schemas` and references `ChatSseEvent` (also used as an SSE `item`).
+#[derive(Schematic, Serialize)]
+struct ChatHistory {
+    events: Vec<ChatSseEvent>,
+}
+
+#[derive(Schematic, Serialize)]
+struct WireSummary {
+    total: usize,
+}
+
+/// Registered on purpose by a custom `Responsible` for client codegen, and also used as an SSE
+/// `item` on another route.
+#[derive(Schematic, Serialize)]
+struct WsCodegenEvent {
+    topic: String,
+}
+
+struct RegisteredWsContract;
+
+impl IntoResponse for RegisteredWsContract {
+    fn into_response(self) -> Response {
+        StatusCode::OK.into_response()
+    }
+}
+
+impl Responsible for RegisteredWsContract {
+    const STATUSES: gotcha::response::Statuses = gotcha::response::Statuses::of(&[200]);
+
+    fn response() -> gotcha::oas::Responses {
+        let _ = <WsCodegenEvent as Schematic>::generate_schema();
+        gotcha::response::response::<String>(200, "text/plain", "ws status")
+    }
+}
+
 struct NoEvents;
 
 impl futures_core::Stream for NoEvents {
@@ -254,6 +290,25 @@ async fn socket_upgrade(_ws: WebSocketUpgrade) -> Response {
     StatusCode::SWITCHING_PROTOCOLS.into_response()
 }
 
+#[api(id = "overridden_history", responses(response(status = 200, body = "WireSummary")))]
+async fn overridden_history() -> Json<ChatHistory> {
+    Json(ChatHistory { events: Vec::new() })
+}
+
+#[api(id = "ws_contract")]
+async fn ws_contract() -> RegisteredWsContract {
+    RegisteredWsContract
+}
+
+#[api(
+    id = "ws_sse_mirror",
+    skip_response,
+    responses(response(status = 200, content_type = "text/event-stream", item = "WsCodegenEvent", description = "Mirrored events"))
+)]
+async fn ws_sse_mirror() -> Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>> {
+    Sse::new(NoEvents)
+}
+
 fn sample_app() -> Gotcha {
     Gotcha::new()
         .get("/items/{id}", get_item)
@@ -270,6 +325,39 @@ fn openapi_3_1_validator() -> jsonschema::Validator {
     // Official OpenAPI 3.1.0 JSON Schema (https://spec.openapis.org/oas/3.1/schema/2022-10-07).
     let schema: Value = serde_json::from_str(include_str!("fixtures/openapi_3_1_schema.json")).unwrap();
     jsonschema::validator_for(&schema).expect("official OpenAPI 3.1.0 schema compiles")
+}
+
+/// Assert that every `#/components/schemas/<Name>` `$ref` anywhere in `spec` resolves to a schema
+/// present under `components.schemas`.
+fn assert_no_dangling_refs(spec: &Value) {
+    fn walk(value: &Value, refs: &mut Vec<String>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| walk(item, refs)),
+            Value::Object(map) => {
+                if let Some(Value::String(reference)) = map.get("$ref") {
+                    refs.push(reference.clone());
+                }
+                for child in map.values() {
+                    walk(child, refs);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut refs = Vec::new();
+    walk(spec, &mut refs);
+    let schemas = spec.get("components").and_then(|c| c.get("schemas")).and_then(Value::as_object);
+    for reference in refs {
+        if let Some(rest) = reference.strip_prefix("#/components/schemas/") {
+            let name = rest.split('/').next().unwrap_or(rest);
+            assert!(
+                schemas.is_some_and(|map| map.contains_key(name)),
+                "dangling schema reference {reference:?}; present schemas: {:?}",
+                schemas.map(|map| map.keys().collect::<Vec<_>>())
+            );
+        }
+    }
 }
 
 async fn fetch_body(router: &Router, uri: &str) -> (StatusCode, Vec<u8>) {
@@ -313,6 +401,7 @@ fn v3_1_output_validates_against_official_openapi_3_1_schema() {
     let spec_3_1 = serde_json::to_value(sample_app().openapi_version(OpenApiVersion::V3_1).into_openapi()).unwrap();
     let errors: Vec<String> = validator.iter_errors(&spec_3_1).map(|e| e.to_string()).collect();
     assert!(errors.is_empty(), "OpenAPI 3.1.0 validation failed:\n{}", errors.join("\n"));
+    assert_no_dangling_refs(&spec_3_1);
 
     // Every emitted component schema must also be a valid JSON Schema Draft 2020-12 schema.
     for (name, schema) in spec_3_1["components"]["schemas"].as_object().unwrap() {
@@ -483,25 +572,184 @@ fn parent_version_wins_over_nested_and_merged_routers_and_transforms_run_after()
         .openapi_version(OpenApiVersion::V3_1)
         .merge(merged_3_2)
         .openapi(|mut spec| {
-            // Transform runs after version downgrade, so it observes 3.1.0 and stripped itemSchema.
+            // Transforms observe the target version string ("3.1.0"), and any 3.2-only fields
+            // they introduce are stripped afterwards when targeting 3.1.
             assert_eq!(spec.openapi, "3.1.0");
-            let media = spec.paths["/ticks"].get.as_ref().unwrap().responses.data["200"]
-                .as_data()
+            spec.extras = Some(BTreeMap::from([
+                ("$self".into(), json!("https://example.com/openapi.json")),
+                ("x-retained-event".into(), json!({"$ref": "#/components/schemas/TickEvent"})),
+            ]));
+            // Inject a transform-only component referenced only by a transform-added itemSchema,
+            // plus nested `discriminator.defaultMapping` and `xml.nodeType`.
+            let schemas = spec.components.get_or_insert_default().schemas.get_or_insert_with(BTreeMap::new);
+            schemas.insert(
+                "TransformOnlyItem".into(),
+                Schema {
+                    _type: Some("object".into()),
+                    ..Schema::default()
+                }
+                .into(),
+            );
+            schemas.insert(
+                "TransformXmlModel".into(),
+                Schema {
+                    _type: Some("object".into()),
+                    extras: BTreeMap::from([
+                        ("xml".into(), json!({"name": "root", "nodeType": "element"})),
+                        (
+                            "properties".into(),
+                            json!({
+                                "kind": {
+                                    "type": "object",
+                                    "discriminator": {
+                                        "propertyName": "type",
+                                        "defaultMapping": "#/components/schemas/Tick"
+                                    },
+                                    "xml": {"name": "kind", "nodeType": "attribute"}
+                                }
+                            }),
+                        ),
+                    ]),
+                    ..Schema::default()
+                }
+                .into(),
+            );
+            let gotcha::oas::Referenceable::Data(resp) = spec
+                .paths
+                .get_mut("/ticks")
                 .unwrap()
-                .content
-                .as_ref()
-                .unwrap()["text/event-stream"]
-                .clone();
-            assert!(media.item_schema.is_none());
-            // A transform that explicitly references a component from an omitted itemSchema retains it.
-            spec.extras = Some(BTreeMap::from([("x-retained-event".into(), json!({"$ref": "#/components/schemas/TickEvent"}))]));
+                .get
+                .as_mut()
+                .unwrap()
+                .responses
+                .data
+                .get_mut("200")
+                .unwrap()
+            else {
+                panic!("expected inline 200 response");
+            };
+            resp.content.as_mut().unwrap().insert(
+                "application/x-ndjson".into(),
+                gotcha::oas::MediaType {
+                    schema: None,
+                    item_schema: Some(Schema::reference("#/components/schemas/TransformOnlyItem").into()),
+                    example: None,
+                    examples: None,
+                    encoding: None,
+                },
+            );
             spec
         })
         .into_openapi();
 
     let value = serde_json::to_value(&parent_3_1).unwrap();
     assert_eq!(value["openapi"], "3.1.0");
+    assert!(value.get("$self").is_none(), "transform-added $self must be stripped in 3.1");
+    assert!(value["paths"]["/ticks"]["get"]["responses"]["200"]["content"]["text/event-stream"]
+        .get("itemSchema")
+        .is_none());
+    assert!(
+        value["paths"]["/ticks"]["get"]["responses"]["200"]["content"]["application/x-ndjson"]
+            .get("itemSchema")
+            .is_none(),
+        "transform-added itemSchema must be stripped in 3.1"
+    );
+    assert!(
+        value["components"]["schemas"].get("TransformOnlyItem").is_none(),
+        "component referenced only by stripped transform itemSchema must be pruned"
+    );
+    assert_eq!(value["components"]["schemas"]["TransformXmlModel"]["xml"], json!({"name": "root"}));
+    assert_eq!(
+        value["components"]["schemas"]["TransformXmlModel"]["properties"]["kind"]["discriminator"],
+        json!({"propertyName": "type"})
+    );
+    assert_eq!(
+        value["components"]["schemas"]["TransformXmlModel"]["properties"]["kind"]["xml"],
+        json!({"name": "kind"})
+    );
     assert!(value["components"]["schemas"].get("TickEvent").is_some());
     assert!(value["components"]["schemas"].get("Tick").is_some());
-    assert!(openapi_3_1_validator().is_valid(&value));
+    assert_no_dangling_refs(&value);
+    let errors: Vec<String> = openapi_3_1_validator().iter_errors(&value).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "OpenAPI 3.1.0 validation failed:\n{}", errors.join("\n"));
+}
+
+#[test]
+fn v3_1_pruning_never_leaves_dangling_refs_or_drops_intentionally_registered_schemas() {
+    let validator = openapi_3_1_validator();
+
+    // (a) Overridden inferred response `ChatHistory` references `ChatSseEvent`, which is also
+    // used as an SSE `item`. Verify both route orders keep `ChatHistory` AND `ChatSseEvent`.
+    for spec in [
+        Gotcha::new()
+            .openapi_version(OpenApiVersion::V3_1)
+            .get("/history", overridden_history)
+            .get("/streams/chat", chat_events)
+            .into_openapi(),
+        Gotcha::new()
+            .openapi_version(OpenApiVersion::V3_1)
+            .get("/streams/chat", chat_events)
+            .get("/history", overridden_history)
+            .into_openapi(),
+    ] {
+        let value = serde_json::to_value(&spec).unwrap();
+        let schemas = value["components"]["schemas"].as_object().unwrap();
+        assert!(schemas.contains_key("WireSummary"));
+        assert!(schemas.contains_key("ChatHistory"));
+        assert!(
+            schemas.contains_key("ChatSseEvent"),
+            "referenced by retained ChatHistory; must not leave dangling $ref"
+        );
+        assert_no_dangling_refs(&value);
+        assert!(validator.is_valid(&value));
+    }
+
+    // (b) A schema registered on purpose by a custom `Responsible` (`WsCodegenEvent`) stays even
+    // when another route also uses it as an SSE `item`, regardless of route registration order.
+    for spec in [
+        Gotcha::new()
+            .openapi_version(OpenApiVersion::V3_1)
+            .get("/ws", ws_contract)
+            .get("/ws/stream", ws_sse_mirror)
+            .into_openapi(),
+        Gotcha::new()
+            .openapi_version(OpenApiVersion::V3_1)
+            .get("/ws/stream", ws_sse_mirror)
+            .get("/ws", ws_contract)
+            .into_openapi(),
+    ] {
+        let value = serde_json::to_value(&spec).unwrap();
+        let schemas = value["components"]["schemas"].as_object().unwrap();
+        assert!(schemas.contains_key("WsCodegenEvent"), "intentionally registered schema must stay in 3.1");
+        assert_no_dangling_refs(&value);
+        assert!(validator.is_valid(&value));
+    }
+
+    // (c) A retained component added by a `.openapi(..)` transform that references an item-only
+    // schema (`StreamRecord`) keeps `StreamRecord` alive so no dangling `$ref` is left behind.
+    let spec = Gotcha::new()
+        .openapi_version(OpenApiVersion::V3_1)
+        .get("/streams/records", ndjson_records)
+        .openapi(|mut spec| {
+            spec.components.get_or_insert_default().schemas.get_or_insert_with(BTreeMap::new).insert(
+                "ClientArchive".into(),
+                Schema {
+                    _type: Some("object".into()),
+                    extras: BTreeMap::from([(
+                        "properties".into(),
+                        json!({"records": {"type": "array", "items": {"$ref": "#/components/schemas/StreamRecord"}}}),
+                    )]),
+                    ..Schema::default()
+                }
+                .into(),
+            );
+            spec
+        })
+        .into_openapi();
+    let value = serde_json::to_value(&spec).unwrap();
+    let schemas = value["components"]["schemas"].as_object().unwrap();
+    assert!(schemas.contains_key("ClientArchive"));
+    assert!(schemas.contains_key("StreamRecord"), "referenced by retained transform component ClientArchive");
+    assert_no_dangling_refs(&value);
+    assert!(validator.is_valid(&value));
 }

@@ -177,10 +177,8 @@ pub fn response<T: Schematic>(status: u16, media_type: &str, description: impl I
 /// schema, and an item schema alone does not describe the complete body.
 pub fn item_response<T: Schematic>(status: u16, media_type: &str, description: impl Into<String>) -> Responses {
     assert!(status >= 200 && !matches!(status, 204 | 205 | 304), "use empty_response for a bodyless status");
-    single_response(
-        status,
-        content_response(None, Some(T::generate_schema().schema.into()), media_type, description),
-    )
+    let item = registry::in_item_schema(|| T::generate_schema().schema.into());
+    single_response(status, content_response(None, Some(item), media_type, description))
 }
 
 /// Describe a response with both a whole-body schema (`B`) and a per-item schema (`I`).
@@ -189,15 +187,9 @@ pub fn item_response<T: Schematic>(status: u16, media_type: &str, description: i
 /// fields. A media type may use either one alone; use [`response`] or [`item_response`] then.
 pub fn response_with_item<B: Schematic, I: Schematic>(status: u16, media_type: &str, description: impl Into<String>) -> Responses {
     assert!(status >= 200 && !matches!(status, 204 | 205 | 304), "use empty_response for a bodyless status");
-    single_response(
-        status,
-        content_response(
-            Some(B::generate_schema().schema.into()),
-            Some(I::generate_schema().schema.into()),
-            media_type,
-            description,
-        ),
-    )
+    let body = B::generate_schema().schema.into();
+    let item = registry::in_item_schema(|| I::generate_schema().schema.into());
+    single_response(status, content_response(Some(body), Some(item), media_type, description))
 }
 
 /// Describe a body whose status is only known at runtime, using OpenAPI's `default` entry.

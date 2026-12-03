@@ -58,6 +58,7 @@ pub mod schematic;
 pub use schematic::Binary;
 pub(crate) mod transforms;
 mod version;
+pub(crate) use version::apply_version;
 pub use version::OpenApiVersion;
 
 /// What one handler argument contributes: either operation parameters or the request body.
@@ -405,41 +406,70 @@ fn disambiguate_operation_ids(operables: &[((String, Method), &'static Operable)
     }
 }
 
-/// Drop the schemas gotcha built for response entries it then removed.
+/// Drop the schemas gotcha built for responses or 3.2-only `itemSchema` entries it then removed.
 ///
-/// `dropped` names the components registered while building an inferred `default` response that
-/// `#[api(drop_default)]` removed, resolved to their final component names. A candidate stays
-/// when anything in the final document — paths, webhooks, every `components.*` section, and the
-/// reachable schemas themselves — still references it. Schemas no dropped entry contributed are
-/// never considered, so a type a user registered on purpose, and a schema behind an entry an
-/// explicit declaration overrode, stay exactly as in 0.5.1. A general unreferenced-component
+/// - `dropped_responses` names the components registered while building an inferred `default`
+///   response that `#[api(drop_default)]` removed, resolved to their final component names.
+/// - `dropped_items` names the components referenced by `MediaType.itemSchema` entries omitted
+///   when targeting OpenAPI 3.1. Any component in `registered_outside_item` (registered outside
+///   an `itemSchema` scope — for example by a regular response, an overridden inferred response,
+///   or a custom `Responsible` registering types for client codegen) is excluded from item-only
+///   eligibility so it is never pruned merely because an SSE/streaming route also used it as an
+///   `itemSchema`.
+///
+/// A candidate stays when anything in the final document — paths, webhooks, every `components.*`
+/// section, any retained component outside the eligible prune set, and the reachable schemas
+/// themselves — still references it. Pruning therefore never leaves a dangling `$ref`. Schemas no
+/// dropped entry contributed are never considered, so a type a user registered on purpose and a
+/// schema behind an overridden explicit declaration stay intact. A general unreferenced-component
 /// prune is left for 0.6.
-pub(crate) fn drop_removed_response_schemas(spec: &mut OpenAPIV3, dropped: &BTreeSet<String>) {
-    if dropped.is_empty() {
+pub(crate) fn drop_removed_response_schemas(
+    spec: &mut OpenAPIV3, dropped_responses: &BTreeSet<String>, dropped_items: &BTreeSet<String>, registered_outside_item: &BTreeSet<String>,
+) {
+    if dropped_responses.is_empty() && dropped_items.is_empty() {
         return;
     }
     let Some(components) = spec.components.as_mut() else { return };
     let Some(mut schemas) = components.schemas.take() else { return };
 
-    // Root reachability in the whole document except the schema bodies themselves; a transform
-    // may reference a component from `paths`, `webhooks` or any `components.*` section.
-    let mut pending = Vec::new();
-    collect_schema_references(&serde_json::to_value(&*spec).expect("document is serializable"), &mut pending);
-
-    let mut reachable = BTreeSet::new();
+    // A schema built for a removed response or omitted 3.2 `itemSchema` may reference further
+    // components built for it too. Schemas registered outside any `itemSchema` scope are never
+    // eligible solely because an `itemSchema` was omitted.
+    let mut eligible = BTreeSet::new();
+    let mut pending: Vec<String> = dropped_responses.iter().cloned().collect();
     while let Some(name) = pending.pop() {
-        if !reachable.insert(name.clone()) {
+        if !eligible.insert(name.clone()) {
             continue;
         }
         let Some(schema) = schemas.get(&name) else { continue };
         collect_schema_references(&serde_json::to_value(schema).expect("schema is serializable"), &mut pending);
     }
 
-    // A schema built for a removed response may reference further components built for it too.
-    let mut eligible = BTreeSet::new();
-    let mut pending: Vec<String> = dropped.iter().cloned().collect();
+    let mut item_pending: Vec<String> = dropped_items.iter().filter(|name| !registered_outside_item.contains(*name)).cloned().collect();
+    while let Some(name) = item_pending.pop() {
+        if registered_outside_item.contains(&name) || !eligible.insert(name.clone()) {
+            continue;
+        }
+        let Some(schema) = schemas.get(&name) else { continue };
+        collect_schema_references(&serde_json::to_value(schema).expect("schema is serializable"), &mut item_pending);
+    }
+
+    // Root reachability in the whole document outside `components.schemas` (a transform may
+    // reference a component from `paths`, `webhooks` or any `components.*` section), PLUS every
+    // retained component outside `eligible` (e.g. an overridden inferred response, an
+    // intentionally registered schema, or a transform-added component) so pruning never leaves a
+    // dangling `$ref`.
+    let mut pending = Vec::new();
+    collect_schema_references(&serde_json::to_value(&*spec).expect("document is serializable"), &mut pending);
+    for (name, schema) in &schemas {
+        if !eligible.contains(name) {
+            collect_schema_references(&serde_json::to_value(schema).expect("schema is serializable"), &mut pending);
+        }
+    }
+
+    let mut reachable = BTreeSet::new();
     while let Some(name) = pending.pop() {
-        if !eligible.insert(name.clone()) {
+        if !reachable.insert(name.clone()) {
             continue;
         }
         let Some(schema) = schemas.get(&name) else { continue };
@@ -526,23 +556,26 @@ fn components_is_empty(components: &Components) -> bool {
 /// `#[api(id = "...")]` ids follow the same rule.
 pub fn generate_openapi(operables: HashMap<(String, Method), &'static Operable>) -> OpenAPIV3 {
     let configs = crate::extract::ExtractorConfigs::default();
-    let (mut spec, dropped) = generate_document(operables, &configs, true, default_info(), OpenApiVersion::default());
-    drop_removed_response_schemas(&mut spec, &dropped);
+    let (mut spec, dropped_responses, registered_outside_item) = generate_document(operables, &configs, true, default_info(), OpenApiVersion::default());
+    let empty_items = BTreeSet::new();
+    drop_removed_response_schemas(&mut spec, &dropped_responses, &empty_items, &registered_outside_item);
     spec
 }
 
-/// Build the document, also reporting the components registered for responses or 3.2-only fields
-/// gotcha removed.
+/// Build the document, also reporting the components registered for responses gotcha removed and
+/// those registered outside any `itemSchema` scope.
 ///
-/// The caller applies its OpenAPI transforms and then calls [`drop_removed_response_schemas`],
-/// so a transform can still reference one of those components.
+/// The caller applies its OpenAPI transforms, runs [`version::apply_version`] (which strips
+/// 3.2-only fields for [`OpenApiVersion::V3_1`] after transforms), and then calls
+/// [`drop_removed_response_schemas`], so a transform can still reference components or inspect
+/// `spec.openapi` while 3.2-only fields introduced by transforms are still cleaned up in 3.1 mode.
 pub(crate) fn generate_document(
     operables: HashMap<(String, Method), &'static Operable>, configs: &crate::extract::ExtractorConfigs, document_extractor_errors: bool, info: Info,
     version: OpenApiVersion,
-) -> (OpenAPIV3, BTreeSet<String>) {
+) -> (OpenAPIV3, BTreeSet<String>, BTreeSet<String>) {
     let mut operables: Vec<_> = operables.into_iter().collect();
     operables.sort_by(|((path_a, method_a), _), ((path_b, method_b), _)| (path_a, method_a.as_str()).cmp(&(path_b, method_b.as_str())));
-    let (mut operations, schemas, mut dropped) = gotcha_core::registry::collect_with_dropped(|| {
+    let (mut operations, schemas, dropped_responses, registered_outside_item) = gotcha_core::registry::collect_with_tracking(|| {
         operables
             .iter()
             .map(|((path, _), operable)| operable.generate_with_configs(path.clone(), configs, document_extractor_errors))
@@ -614,8 +647,7 @@ pub(crate) fn generate_document(
     // Documents with no grouped operations stay without a `tags` array rather than gaining an
     // empty one.
     spec.tags = (!document_tags.is_empty()).then_some(document_tags);
-    version::apply_version(&mut spec, version, &mut dropped);
-    (spec, dropped)
+    (spec, dropped_responses, registered_outside_item)
 }
 
 /// Like [`generate_openapi`], with the application's extractor configurations and opt-out.
@@ -629,7 +661,9 @@ pub(crate) fn generate_document(
 pub fn generate_openapi_with_configs_and_info(
     operables: HashMap<(String, Method), &'static Operable>, configs: &crate::extract::ExtractorConfigs, document_extractor_errors: bool, info: Info,
 ) -> OpenAPIV3 {
-    let (mut spec, dropped) = generate_document(operables, configs, document_extractor_errors, info, OpenApiVersion::default());
-    drop_removed_response_schemas(&mut spec, &dropped);
+    let (mut spec, dropped_responses, registered_outside_item) =
+        generate_document(operables, configs, document_extractor_errors, info, OpenApiVersion::default());
+    let empty_items = BTreeSet::new();
+    drop_removed_response_schemas(&mut spec, &dropped_responses, &empty_items, &registered_outside_item);
     spec
 }

@@ -594,14 +594,16 @@ Both offline exports (`into_openapi()`) and `/openapi.json` honour this setting.
 
 - `openapi` is emitted as `"3.1.0"`.
 - OpenAPI 3.2-only fields — `MediaType.itemSchema` (used by streaming and SSE `item = "..."`
-  declarations), root `$self`, and `discriminator.defaultMapping` — are omitted rather than
-  reinterpreted as whole-body schemas. Component schemas referenced only by omitted `itemSchema`
-  entries are pruned unless referenced elsewhere in the final document.
+  declarations), root `$self`, `discriminator.defaultMapping`, and `xml.nodeType` — are stripped
+  after `.openapi(..)` transforms rather than reinterpreted as whole-body schemas. Component
+  schemas registered only for omitted `itemSchema` entries are pruned unless referenced elsewhere
+  in the final document (including by retained components or intentionally registered schemas).
 - JSON Schema Draft 2020-12 keywords shared by OpenAPI 3.1 and 3.2 (`anyOf` nullability, numeric
   exclusive bounds, schema `examples`, `$ref` siblings, `contentMediaType`, `contentEncoding`, and
   `contentSchema`, including `Binary` upload fields) are kept as-is.
-- The setting is application-level (`nest` and `merge` keep the parent's version) and applies before
-  `.openapi(..)` transforms.
+- The setting is application-level (`nest` and `merge` keep the parent's version). `spec.openapi`
+  is set before `.openapi(..)` transforms so callbacks see the target version, and 3.2-only fields
+  are stripped after transforms so 3.1 output stays valid.
 
 `layer` covers every business route already registered on the router, following Axum's ordering;
 `route_layer` covers only requests that match a registered route and leaves the fallback untouched.

@@ -441,8 +441,9 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
     /// [`openapi_version`](crate::Gotcha::openapi_version) forwards its value here.
     ///
     /// The setting is application-level: `nest` and `merge` keep the parent's value, and the last
-    /// call wins. Version conversion runs before [`Self::openapi`] transforms, so transforms see
-    /// the selected version and can still override any field.
+    /// call wins. `spec.openapi` is set before [`Self::openapi`] transforms run so transforms see
+    /// the target version; when targeting 3.1, 3.2-only fields are stripped after transforms and
+    /// before final schema pruning so transform-added 3.2 fields cannot leak into 3.1 output.
     #[cfg(feature = "openapi")]
     pub fn openapi_version(mut self, version: crate::OpenApiVersion) -> Self {
         self.openapi_version = version;
@@ -467,10 +468,10 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
 
     #[cfg(feature = "openapi")]
     pub(crate) fn into_openapi_parts(mut self) -> (Router<State>, oas::OpenAPIV3, crate::extract::ExtractorConfigs) {
-        // Drop removed-response and stripped-itemSchema components only after every transform has
-        // run: a transform may reference one of them from `paths`, `webhooks` or another
-        // `components` section.
-        let (spec, dropped) = crate::openapi::generate_document(
+        // Set `spec.openapi` before transforms so callbacks observe the target version, then
+        // strip 3.2-only fields (including any added by transforms) for 3.1 before pruning
+        // removed-response and item-only components.
+        let (spec, dropped_responses, registered_outside_item) = crate::openapi::generate_document(
             self.operations,
             &self.extractor_configs,
             self.document_extractor_errors,
@@ -478,7 +479,9 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
             self.openapi_version,
         );
         let mut spec = self.openapi_transforms.apply(spec);
-        crate::openapi::drop_removed_response_schemas(&mut spec, &dropped);
+        let mut dropped_items = std::collections::BTreeSet::new();
+        crate::openapi::apply_version(&mut spec, self.openapi_version, &mut dropped_items);
+        crate::openapi::drop_removed_response_schemas(&mut spec, &dropped_responses, &dropped_items, &registered_outside_item);
         let configs = std::mem::take(&mut self.extractor_configs);
         (self.router, spec, configs)
     }
