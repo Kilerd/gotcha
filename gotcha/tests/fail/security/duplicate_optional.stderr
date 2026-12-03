@@ -1,0 +1,5 @@
+error: duplicate security requirement
+ --> tests/fail/security/duplicate_optional.rs:3:26
+  |
+3 | #[api(security(optional, optional))]
+  |                          ^^^^^^^^

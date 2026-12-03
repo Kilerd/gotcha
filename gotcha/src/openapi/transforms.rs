@@ -11,6 +11,10 @@ pub(crate) struct OpenApiTransforms {
 }
 
 impl OpenApiTransforms {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.children.is_empty() && self.local.is_empty()
+    }
+
     pub(crate) fn push(&mut self, transform: Transform) {
         self.local.push(transform);
     }

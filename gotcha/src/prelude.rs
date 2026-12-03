@@ -60,7 +60,7 @@ pub use crate::Schematic;
 
 // Feature-specific exports
 #[cfg(feature = "openapi")]
-pub use crate::{api, OpenApiEndpoints, OpenApiVersion, Responsible};
+pub use crate::{api, OpenApiEndpoints, OpenApiVersion, Responsible, SecuritySchemeBuilder};
 
 #[cfg(feature = "prometheus")]
 pub use crate::MetricsEndpoint;

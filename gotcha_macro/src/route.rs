@@ -46,8 +46,9 @@ pub struct RouteMeta {
     summary: Option<String>,
     /// Marks the operation deprecated (`#[api(deprecated)]`).
     deprecated: Flag,
-    /// Name of a security scheme required for this operation (empty scopes).
-    security: Option<String>,
+    /// Security requirements for this operation: either `security = "scheme"` or
+    /// `security("scheme", "oauth2" = ["scope"])` (multiple entries are OR alternatives).
+    security: Option<SecurityDeclarations>,
     responses: Option<ResponseDeclarations>,
     errors: Option<ErrorDeclarations>,
     drop_default: Flag,
@@ -196,6 +197,314 @@ impl RequestBodyMeta {
                 #gotcha::Either::Right(body)
             }
         })
+    }
+}
+
+#[derive(Debug)]
+enum SecurityDeclarations {
+    /// Explicit public override (`#[api(security(none))]` → `"security": []`).
+    None,
+    /// One or more OR alternatives (`#[api(security = "a")]`, `#[api(security("a", all("b", "c"), optional))]`).
+    Alternatives(Vec<SecurityAlternativeDecl>),
+}
+
+#[derive(Debug)]
+struct SecurityAlternativeDecl {
+    span: Span,
+    /// Schemes combined with AND; empty represents `optional` (`{}`).
+    schemes: Vec<SecurityEntry>,
+}
+
+#[derive(Debug)]
+struct SecurityEntry {
+    span: Span,
+    scheme: String,
+    scopes: Vec<String>,
+}
+
+enum SecurityListItem {
+    None(Span),
+    Alternative(SecurityAlternativeDecl),
+}
+
+fn is_valid_security_scheme_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn validate_security_scheme_name(lit: &syn::LitStr) -> darling::Result<String> {
+    let name = lit.value();
+    if name.is_empty() {
+        return Err(spanned_error(lit, "security scheme name must not be empty"));
+    }
+    if !is_valid_security_scheme_name(&name) {
+        return Err(spanned_error(
+            lit,
+            "security scheme name must contain only ASCII letters, digits, '.', '-' or '_'",
+        ));
+    }
+    Ok(name)
+}
+
+impl SecurityEntry {
+    fn parse(tokens: TokenStream2) -> darling::Result<Self> {
+        let tokens = unwrap_invisible_groups(tokens);
+        syn::parse2::<ParsedSecurityEntry>(tokens)
+            .map_err(darling::Error::from)
+            .and_then(ParsedSecurityEntry::validate)
+    }
+}
+
+struct ParsedSecurityEntry {
+    span: Span,
+    scheme: syn::LitStr,
+    scopes: Vec<syn::LitStr>,
+}
+
+impl syn::parse::Parse for ParsedSecurityEntry {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        if !input.peek(syn::LitStr) {
+            return Err(input.error("expected \"scheme\" or \"scheme\" = [\"scope\", ...]"));
+        }
+        let scheme: syn::LitStr = input.parse()?;
+        let span = scheme.span();
+        let scopes = if input.peek(syn::Token![=]) {
+            input.parse::<syn::Token![=]>()?;
+            if !input.peek(syn::token::Bracket) {
+                return Err(input.error("expected [\"scope\", ...] after '='"));
+            }
+            let content;
+            syn::bracketed!(content in input);
+            let inner = unwrap_invisible_groups(content.parse::<TokenStream2>()?);
+            syn::parse::Parser::parse2(
+                |scope_input: syn::parse::ParseStream| {
+                    let mut scopes = Vec::new();
+                    while !scope_input.is_empty() {
+                        if !scope_input.peek(syn::LitStr) {
+                            return Err(scope_input.error("expected string literal scope name"));
+                        }
+                        scopes.push(scope_input.parse::<syn::LitStr>()?);
+                        if scope_input.peek(syn::Token![,]) {
+                            scope_input.parse::<syn::Token![,]>()?;
+                        } else if !scope_input.is_empty() {
+                            return Err(scope_input.error("expected ',' between security scopes"));
+                        }
+                    }
+                    Ok(scopes)
+                },
+                inner,
+            )?
+        } else {
+            Vec::new()
+        };
+        if !input.is_empty() {
+            return Err(input.error("expected \"scheme\" or \"scheme\" = [\"scope\", ...]"));
+        }
+        Ok(Self { span, scheme, scopes })
+    }
+}
+
+impl ParsedSecurityEntry {
+    fn validate(self) -> darling::Result<SecurityEntry> {
+        let scheme = validate_security_scheme_name(&self.scheme)?;
+        let mut scopes = Vec::with_capacity(self.scopes.len());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut errors = None;
+        for lit in self.scopes {
+            let value = lit.value();
+            if value.is_empty() {
+                push_darling_error(&mut errors, spanned_error(&lit, "security scope must not be empty"));
+            } else if !seen.insert(value.clone()) {
+                push_darling_error(&mut errors, spanned_error(&lit, "duplicate security scope"));
+            } else {
+                scopes.push(value);
+            }
+        }
+        if let Some(errors) = errors {
+            return Err(errors);
+        }
+        Ok(SecurityEntry {
+            span: self.span,
+            scheme,
+            scopes,
+        })
+    }
+}
+
+impl SecurityListItem {
+    fn parse(tokens: TokenStream2) -> darling::Result<Self> {
+        let tokens = unwrap_invisible_groups(tokens);
+        enum RawItem {
+            None(Span),
+            Optional(Span),
+            All(Span, TokenStream2),
+            Scheme(TokenStream2),
+        }
+        let raw = syn::parse::Parser::parse2(
+            |input: syn::parse::ParseStream| {
+                if input.peek(syn::Ident) {
+                    let ident: syn::Ident = input.parse()?;
+                    let name = ident.to_string();
+                    match name.as_str() {
+                        "none" => {
+                            if !input.is_empty() {
+                                return Err(input.error("unexpected tokens after `none`"));
+                            }
+                            Ok(RawItem::None(ident.span()))
+                        }
+                        "optional" => {
+                            if !input.is_empty() {
+                                return Err(input.error("unexpected tokens after `optional`"));
+                            }
+                            Ok(RawItem::Optional(ident.span()))
+                        }
+                        "all" => {
+                            if !input.peek(syn::token::Paren) {
+                                return Err(input.error("expected `all(\"scheme\", ...)`"));
+                            }
+                            let content;
+                            syn::parenthesized!(content in input);
+                            let inner: TokenStream2 = content.parse()?;
+                            if !input.is_empty() {
+                                return Err(input.error("unexpected tokens after `all(...)`"));
+                            }
+                            Ok(RawItem::All(ident.span(), inner))
+                        }
+                        _ => Err(syn::Error::new(
+                            ident.span(),
+                            "expected \"scheme\", \"scheme\" = [\"scope\", ...], all(...), optional, or none",
+                        )),
+                    }
+                } else if input.peek(syn::LitStr) {
+                    Ok(RawItem::Scheme(input.parse::<TokenStream2>()?))
+                } else {
+                    Err(input.error("expected \"scheme\", \"scheme\" = [\"scope\", ...], all(...), optional, or none"))
+                }
+            },
+            tokens,
+        )
+        .map_err(darling::Error::from)?;
+
+        match raw {
+            RawItem::None(span) => Ok(Self::None(span)),
+            RawItem::Optional(span) => Ok(Self::Alternative(SecurityAlternativeDecl { span, schemes: Vec::new() })),
+            RawItem::Scheme(tokens) => {
+                let entry = SecurityEntry::parse(tokens)?;
+                Ok(Self::Alternative(SecurityAlternativeDecl {
+                    span: entry.span,
+                    schemes: vec![entry],
+                }))
+            }
+            RawItem::All(span, inner) => {
+                let entries = split_entries(unwrap_invisible_groups(inner));
+                if entries.is_empty() {
+                    return Err(darling::Error::custom("all(...) must declare at least one security scheme (use optional for {})").with_span(&span));
+                }
+                let mut parsed = Vec::with_capacity(entries.len());
+                let mut errors = None;
+                for tokens in entries {
+                    match SecurityEntry::parse(tokens) {
+                        Ok(entry) => parsed.push(entry),
+                        Err(error) => push_darling_error(&mut errors, error),
+                    }
+                }
+                if let Some(errors) = errors {
+                    return Err(errors);
+                }
+                let mut seen_schemes = std::collections::BTreeSet::new();
+                let mut dup_schemes = None;
+                for entry in &parsed {
+                    if !seen_schemes.insert(entry.scheme.as_str()) {
+                        push_darling_error(
+                            &mut dup_schemes,
+                            darling::Error::custom("duplicate security scheme in all(...)").with_span(&entry.span),
+                        );
+                    }
+                }
+                if let Some(dup_schemes) = dup_schemes {
+                    return Err(dup_schemes);
+                }
+                Ok(Self::Alternative(SecurityAlternativeDecl { span, schemes: parsed }))
+            }
+        }
+    }
+}
+
+impl FromMeta for SecurityDeclarations {
+    fn from_meta(item: &syn::Meta) -> darling::Result<Self> {
+        match item {
+            syn::Meta::NameValue(nv) => {
+                let value = &nv.value;
+                let expr_tokens = unwrap_invisible_groups(quote!(#value));
+                let lit =
+                    syn::parse2::<syn::LitStr>(expr_tokens).map_err(|_| spanned_error(value, "expected security = \"scheme\" or security(\"scheme\", ...)"))?;
+                let scheme = validate_security_scheme_name(&lit)?;
+                Ok(Self::Alternatives(vec![SecurityAlternativeDecl {
+                    span: lit.span(),
+                    schemes: vec![SecurityEntry {
+                        span: lit.span(),
+                        scheme,
+                        scopes: Vec::new(),
+                    }],
+                }]))
+            }
+            syn::Meta::List(meta) => {
+                let entries = split_entries(meta.tokens.clone());
+                if entries.is_empty() {
+                    return Err(darling::Error::custom("security(...) must declare at least one security scheme (use security(none) for [])").with_span(meta));
+                }
+                let mut items = Vec::with_capacity(entries.len());
+                let mut errors = None;
+                for tokens in entries {
+                    match SecurityListItem::parse(tokens) {
+                        Ok(entry) => items.push(entry),
+                        Err(error) => push_darling_error(&mut errors, error),
+                    }
+                }
+                if let Some(errors) = errors {
+                    return Err(errors);
+                }
+
+                let mut none_spans = Vec::new();
+                let mut alternatives = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        SecurityListItem::None(span) => none_spans.push(span),
+                        SecurityListItem::Alternative(alt) => alternatives.push(alt),
+                    }
+                }
+                if !none_spans.is_empty() {
+                    if none_spans.len() == 1 && alternatives.is_empty() {
+                        return Ok(Self::None);
+                    }
+                    let span = if none_spans.len() > 1 { none_spans[1] } else { none_spans[0] };
+                    return Err(darling::Error::custom(
+                        "none cannot be combined with other security requirements (use optional to allow anonymous access alongside a scheme)",
+                    )
+                    .with_span(&span));
+                }
+
+                // Order-independent duplicate detection: schemes inside `all(...)` and scopes
+                // inside each scheme are compared as sets, matching OpenAPI JSON object semantics.
+                let mut seen: std::collections::BTreeSet<std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>>> =
+                    std::collections::BTreeSet::new();
+                let mut duplicates = None;
+                for alt in &alternatives {
+                    let canonical: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> = alt
+                        .schemes
+                        .iter()
+                        .map(|entry| (entry.scheme.as_str(), entry.scopes.iter().map(String::as_str).collect()))
+                        .collect();
+                    if !seen.insert(canonical) {
+                        push_darling_error(&mut duplicates, darling::Error::custom("duplicate security requirement").with_span(&alt.span));
+                    }
+                }
+                if let Some(duplicates) = duplicates {
+                    return Err(duplicates);
+                }
+                Ok(Self::Alternatives(alternatives))
+            }
+            syn::Meta::Path(_) => Err(darling::Error::custom("expected security = \"scheme\" or security(\"scheme\", ...)").with_span(item)),
+        }
     }
 }
 
@@ -522,10 +831,35 @@ fn expand_request_handler(args: TokenStream2, input_stream: TokenStream2) -> syn
         quote! { None }
     };
     let deprecated = meta.deprecated.is_present();
-    let security = if let Some(security) = meta.security {
-        quote! { Some(#security) }
-    } else {
-        quote! { None }
+    let security = match meta.security {
+        None => quote! { None },
+        Some(SecurityDeclarations::None) => quote! { Some(&[]) },
+        Some(SecurityDeclarations::Alternatives(alternatives)) => {
+            let rendered: Vec<_> = alternatives
+                .into_iter()
+                .map(|alt| {
+                    if alt.schemes.is_empty() {
+                        quote! { #gotcha::openapi::SecurityAlternative::OPTIONAL }
+                    } else {
+                        let entries: Vec<_> = alt
+                            .schemes
+                            .into_iter()
+                            .map(|entry| {
+                                let scheme = entry.scheme;
+                                let scopes = entry.scopes;
+                                quote! {
+                                    #gotcha::openapi::OperationSecurity::new(#scheme, &[#(#scopes),*])
+                                }
+                            })
+                            .collect();
+                        quote! {
+                            #gotcha::openapi::SecurityAlternative::all(&[#(#entries),*])
+                        }
+                    }
+                })
+                .collect();
+            quote! { Some(&[#(#rendered),*]) }
+        }
     };
     let mut input = syn::parse2::<ItemFn>(input_stream)?;
 
@@ -1015,6 +1349,75 @@ mod tests {
             syn::parse_quote!(api(responses(response(status = 101, content_type = "text/event-stream", item = "Event")))),
         ] {
             assert!(parse_validated(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn security_accepts_single_multiple_and_optional_none_and_scoped_forms() {
+        let single = parse(syn::parse_quote!(api(security = "bearerAuth"))).unwrap();
+        let SecurityDeclarations::Alternatives(alts) = single.security.unwrap() else {
+            panic!("expected alternatives");
+        };
+        assert_eq!(alts.len(), 1);
+        assert_eq!(alts[0].schemes.len(), 1);
+        assert_eq!(alts[0].schemes[0].scheme, "bearerAuth");
+        assert!(alts[0].schemes[0].scopes.is_empty());
+
+        let none = parse(syn::parse_quote!(api(security(none)))).unwrap();
+        assert!(matches!(none.security, Some(SecurityDeclarations::None)));
+
+        let multi = parse(syn::parse_quote!(api(security(
+            "bearer-auth",
+            "oauth2" = ["read:items", "write:items",],
+            "api.key" = [],
+            "oauth2" = ["admin"],
+            all("bearer-auth", "api.key"),
+            all("oauth2" = ["read:items"], "api.key"),
+            optional,
+        ))))
+        .unwrap();
+        let SecurityDeclarations::Alternatives(alts) = multi.security.unwrap() else {
+            panic!("expected alternatives");
+        };
+        assert_eq!(alts.len(), 7);
+        assert_eq!(alts[0].schemes[0].scheme, "bearer-auth");
+        assert_eq!(alts[1].schemes[0].scheme, "oauth2");
+        assert_eq!(alts[1].schemes[0].scopes, ["read:items", "write:items"]);
+        assert_eq!(alts[4].schemes.len(), 2);
+        assert_eq!(alts[4].schemes[0].scheme, "bearer-auth");
+        assert_eq!(alts[4].schemes[1].scheme, "api.key");
+        assert_eq!(alts[5].schemes[0].scopes, ["read:items"]);
+        assert!(alts[6].schemes.is_empty(), "optional emits empty requirement object");
+    }
+
+    #[test]
+    fn security_rejects_malformed_empty_or_duplicate_entries() {
+        for invalid in [
+            syn::parse_quote!(api(security)),
+            syn::parse_quote!(api(security())),
+            syn::parse_quote!(api(security = "")),
+            syn::parse_quote!(api(security = "bearer auth")),
+            syn::parse_quote!(api(security = 123)),
+            syn::parse_quote!(api(security(""))),
+            syn::parse_quote!(api(security("bad/scheme"))),
+            syn::parse_quote!(api(security("oauth2" = "read"))),
+            syn::parse_quote!(api(security("oauth2" = [""]))),
+            syn::parse_quote!(api(security("oauth2" = [123]))),
+            syn::parse_quote!(api(security("oauth2" = ["read", "read"]))),
+            syn::parse_quote!(api(security("bearerAuth", "bearerAuth"))),
+            syn::parse_quote!(api(security("oauth2" = ["read", "write"], "oauth2" = ["write", "read"]))),
+            syn::parse_quote!(api(security(all()))),
+            syn::parse_quote!(api(security(all("a", "a")))),
+            syn::parse_quote!(api(security(all("a", "b"), all("b", "a")))),
+            syn::parse_quote!(api(security(all("a"), "a"))),
+            syn::parse_quote!(api(security(none, "bearerAuth"))),
+            syn::parse_quote!(api(security(none, optional))),
+            syn::parse_quote!(api(security(none, none))),
+            syn::parse_quote!(api(security(optional, optional))),
+            syn::parse_quote!(api(security(unknown_keyword))),
+            syn::parse_quote!(api(security = "a", security = "b")),
+        ] {
+            assert!(parse(invalid).is_err());
         }
     }
 }

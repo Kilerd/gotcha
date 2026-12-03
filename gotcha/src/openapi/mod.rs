@@ -46,16 +46,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use axum::http::Method;
 use convert_case::{Case, Casing};
 use either::Either;
-use oas::{
-    Components, Info, MediaType, OpenAPIV3, Operation, Parameter, PathItem, Referenceable, RequestBody, Response, Responses, Schema, SchemaValue,
-    SecurityRequirement, Tag,
-};
+use oas::{Components, Info, MediaType, OpenAPIV3, Operation, Parameter, PathItem, Referenceable, RequestBody, Response, Responses, Schema, SchemaValue, Tag};
 
 mod endpoints;
 pub use endpoints::OpenApiEndpoints;
 pub mod schematic;
 /// A binary payload, such as a file field in a `multipart/form-data` form.
 pub use schematic::Binary;
+mod security;
+pub(crate) use security::{validate_declared_schemes, validate_document_security, validate_operation_security};
+pub use security::{OperationSecurity, SecurityAlternative, SecuritySchemeBuilder};
 pub(crate) mod transforms;
 mod version;
 pub(crate) use version::apply_version;
@@ -120,8 +120,13 @@ pub struct Operable {
     pub description: Option<&'static str>,
     /// Whether the operation is marked deprecated.
     pub deprecated: bool,
-    /// Name of a security scheme this operation requires.
-    pub security: Option<&'static str>,
+    /// Per-operation OpenAPI security requirements.
+    ///
+    /// - `None` omits `security` on the operation so it inherits top-level `OpenAPIV3.security`.
+    /// - `Some(&[])` emits `"security": []`, overriding any top-level security to require no auth.
+    /// - `Some(alternatives)` emits each [`SecurityAlternative`] as an OR alternative (where
+    ///   entries inside one alternative are ANDed, and [`SecurityAlternative::OPTIONAL`] emits `{}`).
+    pub security: Option<&'static [SecurityAlternative]>,
     /// One constructor per documented handler argument, stored in a static slice.
     pub parameters: &'static [ParamConstructor],
     /// One constructor per documented handler argument reporting its Gotcha providers. Their
@@ -172,12 +177,11 @@ impl Operable {
 
         // An explicit `#[api(summary = "...")]` wins; otherwise derive it from the id in Title Case.
         let summary = self.summary.map(|s| s.to_string()).or_else(|| Some(self.id.to_case(Case::Title)));
-        // `#[api(security = "scheme")]` requires that named scheme (with empty scopes) for this operation.
-        let security = self.security.map(|scheme| {
-            let mut data: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            data.insert(scheme.to_string(), vec![]);
-            vec![SecurityRequirement { data }]
-        });
+        // `None` inherits global `security`; `Some(&[])` overrides to `[]` (no auth);
+        // `Some(alts)` emits each alternative as a Security Requirement Object (OR of ANDs).
+        let security = self
+            .security
+            .map(|alternatives| alternatives.iter().map(|entry| entry.into_requirement()).collect());
 
         Operation {
             tags,
@@ -556,7 +560,8 @@ fn components_is_empty(components: &Components) -> bool {
 /// `#[api(id = "...")]` ids follow the same rule.
 pub fn generate_openapi(operables: HashMap<(String, Method), &'static Operable>) -> OpenAPIV3 {
     let configs = crate::extract::ExtractorConfigs::default();
-    let (mut spec, dropped_responses, registered_outside_item) = generate_document(operables, &configs, true, default_info(), OpenApiVersion::default());
+    let (mut spec, dropped_responses, registered_outside_item) =
+        generate_document(operables, &configs, true, default_info(), OpenApiVersion::default(), BTreeMap::new());
     let empty_items = BTreeSet::new();
     drop_removed_response_schemas(&mut spec, &dropped_responses, &empty_items, &registered_outside_item);
     spec
@@ -571,7 +576,7 @@ pub fn generate_openapi(operables: HashMap<(String, Method), &'static Operable>)
 /// `spec.openapi` while 3.2-only fields introduced by transforms are still cleaned up in 3.1 mode.
 pub(crate) fn generate_document(
     operables: HashMap<(String, Method), &'static Operable>, configs: &crate::extract::ExtractorConfigs, document_extractor_errors: bool, info: Info,
-    version: OpenApiVersion,
+    version: OpenApiVersion, security_schemes: BTreeMap<String, oas::SecurityScheme>,
 ) -> (OpenAPIV3, BTreeSet<String>, BTreeSet<String>) {
     let mut operables: Vec<_> = operables.into_iter().collect();
     operables.sort_by(|((path_a, method_a), _), ((path_b, method_b), _)| (path_a, method_a.as_str()).cmp(&(path_b, method_b.as_str())));
@@ -583,14 +588,15 @@ pub(crate) fn generate_document(
     });
     disambiguate_operation_ids(&operables, &mut operations);
 
-    let components = (!schemas.is_empty()).then(|| Components {
-        schemas: Some(schemas.into_iter().map(|(name, schema)| (name, schema.into())).collect()),
+    let components = (!schemas.is_empty() || !security_schemes.is_empty()).then(|| Components {
+        schemas: (!schemas.is_empty()).then(|| schemas.into_iter().map(|(name, schema)| (name, schema.into())).collect()),
         responses: None,
         parameters: None,
         examples: None,
         request_bodies: None,
         headers: None,
-        security_schemes: None,
+        security_schemes: (!security_schemes.is_empty())
+            .then(|| security_schemes.into_iter().map(|(name, scheme)| (name, Referenceable::Data(scheme))).collect()),
         links: None,
         callbacks: None,
     });
@@ -662,7 +668,7 @@ pub fn generate_openapi_with_configs_and_info(
     operables: HashMap<(String, Method), &'static Operable>, configs: &crate::extract::ExtractorConfigs, document_extractor_errors: bool, info: Info,
 ) -> OpenAPIV3 {
     let (mut spec, dropped_responses, registered_outside_item) =
-        generate_document(operables, configs, document_extractor_errors, info, OpenApiVersion::default());
+        generate_document(operables, configs, document_extractor_errors, info, OpenApiVersion::default(), BTreeMap::new());
     let empty_items = BTreeSet::new();
     drop_removed_response_schemas(&mut spec, &dropped_responses, &empty_items, &registered_outside_item);
     spec

@@ -1,0 +1,5 @@
+error: all(...) must declare at least one security scheme (use optional for {})
+ --> tests/fail/security/empty_all.rs:3:16
+  |
+3 | #[api(security(all()))]
+  |                ^^^

@@ -78,7 +78,7 @@ pub use oas;
 
 #[cfg(feature = "openapi")]
 #[cfg_attr(docsrs, doc(cfg(feature = "openapi")))]
-pub use crate::openapi::{OpenApiEndpoints, OpenApiVersion, Operable};
+pub use crate::openapi::{OpenApiEndpoints, OpenApiVersion, Operable, OperationSecurity, SecurityAlternative, SecuritySchemeBuilder};
 pub use crate::params::{Cookie, CookieParam, Header, HeaderParam, ParamRejection};
 pub use crate::validation::{flatten_errors, Valid, ValidRejection};
 /// The header types [`TypedHeader`] works with. `TypedHeader<T>` documents itself as an OpenAPI
@@ -416,6 +416,16 @@ pub trait GotchaApp: Sized + Send + Sync {
         OpenApiVersion::default()
     }
 
+    /// Security schemes emitted under `components.securitySchemes`. Defaults to empty.
+    ///
+    /// Application-level schemes returned here take precedence over `.security_scheme(..)` calls
+    /// made on child routers inside `routes()`, matching `nest`/`merge` parent precedence.
+    /// [`Gotcha::security_scheme`] is the builder equivalent.
+    #[cfg(feature = "openapi")]
+    fn security_schemes(&self) -> std::collections::BTreeMap<String, oas::SecurityScheme> {
+        std::collections::BTreeMap::new()
+    }
+
     /// Select the application's Prometheus metrics endpoint. Defaults to `None` (disabled).
     /// Return `Some(MetricsEndpoint::default())` to record HTTP metrics for the business routes
     /// and serve them at `/metrics`; [`Gotcha::metrics`] is the builder equivalent.
@@ -489,14 +499,30 @@ pub trait GotchaApp: Sized + Send + Sync {
     /// and user transforms still execute, so their own side effects remain the caller's concern.
     /// The builder equivalent is [`Gotcha::into_openapi`] on a freshly built application, since a
     /// builder is consumed by its export.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any declared security scheme is invalid or if an operation (or top-level
+    /// `security`) references an undeclared scheme. Use [`Self::try_openapi_document`] for a
+    /// fallible export.
     #[cfg(feature = "openapi")]
     fn openapi_document(&self) -> oas::OpenAPIV3 {
+        self.try_openapi_document().unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible version of [`Self::openapi_document`].
+    ///
+    /// Returns an error if any declared security scheme is invalid or if an operation (or
+    /// top-level `security`) references an undeclared scheme.
+    #[cfg(feature = "openapi")]
+    fn try_openapi_document(&self) -> GotchaResult<oas::OpenAPIV3> {
         self.routes(GotchaRouter::default())
             .with_extractor_configs(self.extractor_configs())
             .openapi_info(self.openapi_info())
             .openapi_version(self.openapi_version())
+            .with_security_schemes(self.security_schemes())
             .document_extractor_errors(self.document_extractor_errors())
-            .into_openapi()
+            .try_into_openapi()
     }
 
     /// Apply application-wide middleware, or mount state-dependent services, after business
@@ -537,6 +563,7 @@ pub trait GotchaApp: Sized + Send + Sync {
             let router = router
                 .openapi_info(self.openapi_info())
                 .openapi_version(self.openapi_version())
+                .with_security_schemes(self.security_schemes())
                 .document_extractor_errors(self.document_extractor_errors());
             assembly::assemble(
                 router,

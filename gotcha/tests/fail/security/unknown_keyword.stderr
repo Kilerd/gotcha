@@ -1,0 +1,5 @@
+error: expected "scheme", "scheme" = ["scope", ...], all(...), optional, or none
+ --> tests/fail/security/unknown_keyword.rs:3:16
+  |
+3 | #[api(security(anonymous))]
+  |                ^^^^^^^^^

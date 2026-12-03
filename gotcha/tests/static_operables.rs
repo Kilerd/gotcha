@@ -68,7 +68,7 @@ static MANUAL: Operable = Operable {
     summary: Some("Replace a tree"),
     description: Some("Replace a tree and describe its accepted result."),
     deprecated: true,
-    security: Some("token"),
+    security: Some(&[gotcha::SecurityAlternative::all(&[gotcha::OperationSecurity::scheme("token")])]),
     parameters: PARAMETERS,
     extractors: EXTRACTORS,
     responses: || {

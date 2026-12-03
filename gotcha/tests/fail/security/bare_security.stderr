@@ -1,0 +1,5 @@
+error: expected security = "scheme" or security("scheme", ...)
+ --> tests/fail/security/bare_security.rs:3:7
+  |
+3 | #[api(security)]
+  |       ^^^^^^^^

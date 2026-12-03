@@ -1,0 +1,5 @@
+error: duplicate security requirement
+ --> tests/fail/security/duplicate_reordered_scopes.rs:3:58
+  |
+3 | #[api(security("oauth2" = ["read:items", "write:items"], "oauth2" = ["write:items", "read:items"]))]
+  |                                                          ^^^^^^^^

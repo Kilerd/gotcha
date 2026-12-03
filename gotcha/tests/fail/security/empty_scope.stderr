@@ -1,0 +1,5 @@
+error: security scope must not be empty
+ --> tests/fail/security/empty_scope.rs:3:28
+  |
+3 | #[api(security("oauth2" = [""]))]
+  |                            ^^

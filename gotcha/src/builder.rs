@@ -1200,6 +1200,44 @@ where
         self
     }
 
+    /// Declare a reusable OpenAPI security scheme under `components.securitySchemes`.
+    ///
+    /// Pass [`SecuritySchemeBuilder`](crate::SecuritySchemeBuilder) for common schemes (HTTP
+    /// Bearer/Basic, header/cookie/query API keys, OAuth2, OpenID Connect) or a raw
+    /// [`oas::SecurityScheme`]. Builder-declared schemes are strictly validated on every router
+    /// assembly path (`run`, `bind`, `into_router`) and export (`try_into_openapi`,
+    /// `into_openapi`). Every scheme referenced by `#[api(security = ...)]`,
+    /// `#[api(security(...))]`, or top-level `security` must be declared here or added in an
+    /// [`Self::openapi`] transform:
+    /// - When documentation endpoints are enabled or exporting, missing schemes fail with an error
+    ///   (or panic in `into_openapi`), while transform-declared schemes with shape issues log a
+    ///   `tracing::warn!` without blocking startup.
+    /// - When documentation endpoints are disabled, `.openapi(..)` transforms are never executed:
+    ///   missing schemes fail startup if no transforms are registered and log a `tracing::warn!`
+    ///   if transforms are present.
+    ///
+    /// Repeated calls for the same `name` overwrite the earlier definition; `nest` and `merge`
+    /// inherit child declarations with the parent winning on key collisions (logging a warning if
+    /// the child defined a different scheme under the same name).
+    ///
+    /// ```rust
+    /// # #[cfg(feature = "openapi")]
+    /// # {
+    /// use gotcha::{Gotcha, SecuritySchemeBuilder};
+    ///
+    /// let spec = Gotcha::new()
+    ///     .security_scheme("bearerAuth", SecuritySchemeBuilder::http_bearer().bearer_format("JWT"))
+    ///     .security_scheme("apiKey", SecuritySchemeBuilder::api_key_header("X-API-Key"))
+    ///     .into_openapi();
+    /// assert!(spec.components.unwrap().security_schemes.unwrap().contains_key("bearerAuth"));
+    /// # }
+    /// ```
+    #[cfg(feature = "openapi")]
+    pub fn security_scheme(mut self, name: impl Into<String>, scheme: impl Into<oas::SecurityScheme>) -> Self {
+        self.router = self.router.security_scheme(name, scheme);
+        self
+    }
+
     /// Register background tasks.
     ///
     /// The closure receives a [`TaskScheduler`](crate::TaskScheduler) when the
@@ -1399,9 +1437,24 @@ where
     /// load configuration, construct default state, register tasks, install finish hooks or
     /// application layers, or start a server. Registered routes and `FnOnce` transforms are
     /// consumed; endpoint settings do not affect the document. User transforms execute normally.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any declared security scheme is invalid or if an operation (or top-level
+    /// `security`) references an undeclared scheme. Use [`Self::try_into_openapi`] for a fallible
+    /// export.
     #[cfg(feature = "openapi")]
     pub fn into_openapi(self) -> oas::OpenAPIV3 {
         self.router.into_openapi()
+    }
+
+    /// Fallible version of [`Self::into_openapi`].
+    ///
+    /// Returns an error if any declared security scheme is invalid or if an operation (or
+    /// top-level `security`) references a scheme not declared under `components.securitySchemes`.
+    #[cfg(feature = "openapi")]
+    pub fn try_into_openapi(self) -> GotchaResult<oas::OpenAPIV3> {
+        self.router.try_into_openapi()
     }
 
     /// Assemble the application's router for an initialized context, without serving it.

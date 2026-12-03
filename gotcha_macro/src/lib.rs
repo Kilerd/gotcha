@@ -47,7 +47,13 @@ pub(crate) mod utils;
 /// - `group` - Group/tag for organizing operations in documentation
 /// - `summary` - Human-readable operation summary (defaults to the id in Title Case)
 /// - `deprecated` - Marks the operation as deprecated, e.g. `#[api(deprecated)]`
-/// - `security` - Name of a required security scheme, e.g. `#[api(security = "bearerAuth")]`
+/// - `security` - Security requirement(s) for this operation. Accepts the single-scheme shorthand
+///   `#[api(security = "bearerAuth")]`, an explicit public override `#[api(security(none))]`
+///   (emits `"security": []`), or a list of OR alternatives with optional scopes, compound AND
+///   groups, and optional anonymous access:
+///   `#[api(security("bearerAuth", "oauth2" = ["read:items"], all("bearerAuth", "apiKey"), optional))]`.
+///   Every referenced scheme must be declared on the application (with `Gotcha::security_scheme`
+///   or an `.openapi(..)` transform).
 /// - `responses(response(status = 404, body = "ApiError", description = "Not found"))` -
 ///   Explicit response declarations, replacing inferred entries for those statuses. `body`
 ///   is an optional Rust type string; `content_type` defaults to `application/json` for bodies.

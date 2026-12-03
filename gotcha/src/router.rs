@@ -21,7 +21,7 @@ use crate::{openapi::transforms::OpenApiTransforms, Operable};
 pub use crate::routing::extract_operable;
 
 #[cfg(feature = "openapi")]
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Canonicalize a nested documentation path using Axum's `path_for_nested_route` rules.
 /// Only the join boundary is normalized: a prefix's trailing slash is significant for a
@@ -67,6 +67,9 @@ pub struct GotchaRouter<State = ()> {
     /// `nest` and `merge` keep the parent's value.
     #[cfg(feature = "openapi")]
     openapi_version: crate::OpenApiVersion,
+    /// Security schemes emitted under `components.securitySchemes`.
+    #[cfg(feature = "openapi")]
+    security_schemes: BTreeMap<String, oas::SecurityScheme>,
     /// Per-extractor rejection configurations, applied when the application is assembled.
     pub(crate) extractor_configs: crate::extract::ExtractorConfigs,
     /// Whether operations document Gotcha's extractor rejection responses.
@@ -85,6 +88,8 @@ impl<State: Clone + Send + Sync + 'static> Default for GotchaRouter<State> {
             openapi_info: crate::openapi::default_info(),
             #[cfg(feature = "openapi")]
             openapi_version: crate::OpenApiVersion::default(),
+            #[cfg(feature = "openapi")]
+            security_schemes: BTreeMap::new(),
             extractor_configs: Default::default(),
             #[cfg(feature = "openapi")]
             document_extractor_errors: true,
@@ -192,6 +197,8 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
             .into_iter()
             .map(|((child_path, method), operable)| ((canonicalize_nested_path(path, &child_path), method), operable))
             .collect::<HashMap<(String, Method), &'static Operable>>();
+        #[cfg(feature = "openapi")]
+        let security_schemes = merge_child_security_schemes(self.security_schemes, router.security_schemes);
         Self {
             #[cfg(feature = "openapi")]
             operations: self.operations.into_iter().chain(operations).collect(),
@@ -201,6 +208,8 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
             openapi_info: self.openapi_info,
             #[cfg(feature = "openapi")]
             openapi_version: self.openapi_version,
+            #[cfg(feature = "openapi")]
+            security_schemes,
             extractor_configs: self.extractor_configs,
             #[cfg(feature = "openapi")]
             document_extractor_errors: self.document_extractor_errors,
@@ -220,6 +229,8 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
     ///     .merge(GotchaRouter::default());
     /// ```
     pub fn merge(self, other: Self) -> Self {
+        #[cfg(feature = "openapi")]
+        let security_schemes = merge_child_security_schemes(self.security_schemes, other.security_schemes);
         Self {
             #[cfg(feature = "openapi")]
             operations: self.operations.into_iter().chain(other.operations).collect(),
@@ -229,6 +240,8 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
             openapi_info: self.openapi_info,
             #[cfg(feature = "openapi")]
             openapi_version: self.openapi_version,
+            #[cfg(feature = "openapi")]
+            security_schemes,
             extractor_configs: self.extractor_configs,
             #[cfg(feature = "openapi")]
             document_extractor_errors: self.document_extractor_errors,
@@ -410,9 +423,56 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
     /// The document's `info` block is the neutral default unless it was set with
     /// [`Self::openapi_info`]. The application builder's
     /// [`openapi_info`](crate::Gotcha::openapi_info) forwards its value here.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any declared security scheme is invalid or if an operation (or top-level
+    /// `security`) references a scheme not declared under `components.securitySchemes`. Use
+    /// [`Self::try_into_openapi`] to handle those errors without panicking.
     #[cfg(feature = "openapi")]
     pub fn into_openapi(self) -> oas::OpenAPIV3 {
-        self.into_openapi_parts().1
+        self.try_into_openapi().unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible version of [`Self::into_openapi`].
+    ///
+    /// Returns an error if a declared security scheme is invalid or if any operation (or
+    /// top-level `security`) references a scheme missing from `components.securitySchemes`.
+    #[cfg(feature = "openapi")]
+    pub fn try_into_openapi(self) -> crate::GotchaResult<oas::OpenAPIV3> {
+        Ok(self.into_openapi_parts()?.1)
+    }
+
+    /// Declare an OpenAPI security scheme emitted under `components.securitySchemes`.
+    ///
+    /// Accepts [`SecuritySchemeBuilder`](crate::SecuritySchemeBuilder) or a raw [`oas::SecurityScheme`].
+    /// Repeated calls for the same `name` overwrite the earlier definition. `nest` and `merge`
+    /// inherit child declarations with the parent winning on key collisions (logging a warning if
+    /// the child defined a different scheme under the same name). On the deprecated `GotchaApp`
+    /// trait path, `GotchaApp::security_schemes()` is the application-level parent and overrides
+    /// schemes declared inside `routes()`.
+    ///
+    /// Declared schemes are strictly validated against OpenAPI 3.1/3.2 constraints and inserted
+    /// before [`Self::openapi`] transforms run. When documentation endpoints are enabled (or
+    /// during [`Self::try_into_openapi`] / [`Self::into_openapi`]), every scheme referenced by
+    /// `#[api(security ...)]` or top-level `security` must exist in the final
+    /// `components.securitySchemes` (schemes added in a transform count as declared and emit a
+    /// `tracing::warn!` if their shape has validation issues). When documentation endpoints are
+    /// disabled, `.openapi(..)` transforms are never run: declared schemes and operation
+    /// references are checked against `.security_scheme(..)`, failing startup when no transforms
+    /// are registered and logging a `tracing::warn!` if transforms are present.
+    #[cfg(feature = "openapi")]
+    pub fn security_scheme(mut self, name: impl Into<String>, scheme: impl Into<oas::SecurityScheme>) -> Self {
+        self.security_schemes.insert(name.into(), scheme.into());
+        self
+    }
+
+    #[cfg(feature = "openapi")]
+    pub(crate) fn with_security_schemes(mut self, schemes: BTreeMap<String, oas::SecurityScheme>) -> Self {
+        // Application-level `GotchaApp::security_schemes()` wins over router-level `.security_scheme(..)`
+        // declared inside `routes()`, matching `nest`/`merge` parent precedence.
+        self.security_schemes = merge_child_security_schemes(schemes, self.security_schemes);
+        self
     }
 
     /// Set the application-level `info` block used by [`Self::into_openapi`] and documentation
@@ -467,23 +527,52 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
     }
 
     #[cfg(feature = "openapi")]
-    pub(crate) fn into_openapi_parts(mut self) -> (Router<State>, oas::OpenAPIV3, crate::extract::ExtractorConfigs) {
+    pub(crate) fn into_openapi_parts(mut self) -> crate::GotchaResult<(Router<State>, oas::OpenAPIV3, crate::extract::ExtractorConfigs)> {
+        crate::openapi::validate_declared_schemes(&self.security_schemes)?;
         // Set `spec.openapi` before transforms so callbacks observe the target version, then
         // strip 3.2-only fields (including any added by transforms) for 3.1 before pruning
-        // removed-response and item-only components.
+        // removed-response and item-only components, and finally validate the finished document's
+        // security references.
         let (spec, dropped_responses, registered_outside_item) = crate::openapi::generate_document(
             self.operations,
             &self.extractor_configs,
             self.document_extractor_errors,
             self.openapi_info,
             self.openapi_version,
+            self.security_schemes,
         );
         let mut spec = self.openapi_transforms.apply(spec);
         let mut dropped_items = std::collections::BTreeSet::new();
         crate::openapi::apply_version(&mut spec, self.openapi_version, &mut dropped_items);
         crate::openapi::drop_removed_response_schemas(&mut spec, &dropped_responses, &dropped_items, &registered_outside_item);
+        crate::openapi::validate_document_security(&spec)?;
         let configs = std::mem::take(&mut self.extractor_configs);
-        (self.router, spec, configs)
+        Ok((self.router, spec, configs))
+    }
+
+    /// Validate builder-declared security schemes and operation references when OpenAPI endpoints
+    /// are disabled, without ever generating the document or running `.openapi(..)` transforms.
+    ///
+    /// Builder `.security_scheme(..)` entries are always strictly validated. If an operation
+    /// references a scheme not declared via `.security_scheme(..)`:
+    /// - when no `.openapi(..)` transforms are registered, startup fails immediately with an error;
+    /// - when `.openapi(..)` transforms are registered, a `tracing::warn!` is emitted instead of
+    ///   invoking transforms, preserving Gotcha's unconditional guarantee that disabled docs do
+    ///   not run transforms.
+    #[cfg(feature = "openapi")]
+    pub(crate) fn validate_security_without_endpoints(mut self) -> crate::GotchaResult<(Router<State>, crate::extract::ExtractorConfigs)> {
+        crate::openapi::validate_declared_schemes(&self.security_schemes)?;
+        if let Err(error) = crate::openapi::validate_operation_security(&self.operations, &self.security_schemes) {
+            if self.openapi_transforms.is_empty() {
+                return Err(error);
+            }
+            tracing::warn!(
+                %error,
+                "OpenAPI documentation endpoints are disabled, so `.openapi(..)` transforms are not run to verify referenced security schemes; declare schemes with `.security_scheme(..)` to validate them at startup"
+            );
+        }
+        let configs = std::mem::take(&mut self.extractor_configs);
+        Ok((self.router, configs))
     }
 
     /// Replace a provider's rejection configuration. Used by the builder's
@@ -500,9 +589,29 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
     }
 
     /// Inject state without generating or mounting documentation.
+    #[cfg(any(not(feature = "openapi"), test))]
     pub(crate) fn into_axum_router(self, state: State) -> Router {
         self.router.with_state(state)
     }
+}
+
+#[cfg(feature = "openapi")]
+fn merge_child_security_schemes(
+    mut parent: BTreeMap<String, oas::SecurityScheme>, child: BTreeMap<String, oas::SecurityScheme>,
+) -> BTreeMap<String, oas::SecurityScheme> {
+    for (name, scheme) in child {
+        if let Some(existing) = parent.get(&name) {
+            if serde_json::to_value(existing).ok() != serde_json::to_value(&scheme).ok() {
+                tracing::warn!(
+                    scheme = %name,
+                    "child router declared a different OpenAPI security scheme under an existing name; keeping parent definition"
+                );
+            }
+        } else {
+            parent.insert(name, scheme);
+        }
+    }
+    parent
 }
 
 #[cfg(all(test, feature = "openapi"))]
