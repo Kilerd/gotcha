@@ -10,6 +10,7 @@ help: the trait `Responsible` is not implemented for `UndocumentedError`
  6 | struct UndocumentedError;
    | ^^^^^^^^^^^^^^^^^^^^^^^^
    = help: the following other types implement trait `Responsible`:
+             !
              &[u8]
              &str
              ()
@@ -17,6 +18,5 @@ help: the trait `Responsible` is not implemented for `UndocumentedError`
              Box<[u8]>
              Box<str>
              Cow<'_, [u8]>
-             Cow<'_, str>
            and $N others
    = note: required for `Result<std::string::String, UndocumentedError>` to implement `gotcha::gotcha_core::responsible::ErrorResponse`
