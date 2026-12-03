@@ -1,0 +1,356 @@
+{
+  "components": {
+    "schemas": {
+      "BatchEnvelope": {
+        "description": "Whole-body wrapper for an NDJSON endpoint that declares both `body` and `item`.",
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "EncodedMessage": {
+        "properties": {
+          "payload": {
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "$ref": "#/components/schemas/Tick"
+            },
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "type": "object"
+      },
+      "ErrorBody": {
+        "description": "The JSON body of every error response Gotcha generates.\n\nIt serializes as `{\"error\": \"...\"}`, plus a `fields` map for failures that report more than\none problem: `Valid` sends `{\"error\": \"validation failed\", \"fields\": {\"name\": [\"is\nrequired\"]}}`. `fields` is omitted when there is nothing to report, so every other provider's\nbody is unchanged. The type is public so it can be declared as the body of an OpenAPI response\n(`body = \"ErrorBody\"` in `#[api(errors(...))]` / `#[api(responses(...))]`), and so applications\ncan reuse the same wire shape for their own errors.",
+        "properties": {
+          "error": {
+            "description": "Human-readable description of the failure.",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Per-field failure messages keyed by the field's flattened path (for example `address.city`\nor `items[0].name`). Omitted when `None`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "Item": {
+        "properties": {
+          "id": {
+            "examples": [
+              42
+            ],
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nickname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "Tick": {
+        "description": "JSON payload carried inside an SSE event's `data` field, also exposed on a JSON route.",
+        "properties": {
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq"
+        ],
+        "type": "object"
+      },
+      "UploadForm": {
+        "description": "Multipart upload payload exercising `Binary` (`contentMediaType: application/octet-stream`).",
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "title"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/encoded": {
+      "get": {
+        "deprecated": false,
+        "operationId": "get_encoded",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EncodedMessage"
+                }
+              }
+            },
+            "description": "JSON response"
+          }
+        },
+        "summary": "Get Encoded",
+        "tags": [
+          "messages"
+        ]
+      }
+    },
+    "/files": {
+      "post": {
+        "deprecated": false,
+        "operationId": "upload_file",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadForm"
+              }
+            }
+          },
+          "description": "File upload",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {}
+              }
+            },
+            "description": "binary response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request rejected: invalid multipart boundary"
+          }
+        },
+        "summary": "Upload File",
+        "tags": [
+          "files"
+        ]
+      }
+    },
+    "/items/{id}": {
+      "get": {
+        "deprecated": false,
+        "operationId": "get_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            },
+            "description": "JSON response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request rejected: invalid path parameters / invalid query string"
+          }
+        },
+        "summary": "Get Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/streams/chat": {
+      "get": {
+        "deprecated": false,
+        "operationId": "chat_events",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {}
+            },
+            "description": "Server-sent chat events"
+          }
+        },
+        "summary": "Chat Events",
+        "tags": [
+          "streams"
+        ]
+      }
+    },
+    "/streams/records": {
+      "get": {
+        "deprecated": false,
+        "operationId": "ndjson_records",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/jsonl": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchEnvelope"
+                }
+              }
+            },
+            "description": "Line-delimited records"
+          }
+        },
+        "summary": "Ndjson Records",
+        "tags": [
+          "streams"
+        ]
+      }
+    },
+    "/streams/shared": {
+      "get": {
+        "deprecated": false,
+        "operationId": "shared_records",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/jsonl": {
+                "schema": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            },
+            "description": "Shared schema stream"
+          }
+        },
+        "summary": "Shared Records",
+        "tags": [
+          "streams"
+        ]
+      }
+    },
+    "/streams/socket": {
+      "get": {
+        "deprecated": false,
+        "operationId": "socket_upgrade",
+        "parameters": [],
+        "responses": {
+          "101": {
+            "description": "Switching protocols"
+          }
+        },
+        "summary": "Socket Upgrade",
+        "tags": [
+          "streams"
+        ]
+      }
+    },
+    "/streams/ticks": {
+      "get": {
+        "deprecated": false,
+        "operationId": "tick_events",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {}
+            },
+            "description": "Server-sent tick events"
+          }
+        },
+        "summary": "Tick Events",
+        "tags": [
+          "streams"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "messages"
+    },
+    {
+      "name": "files"
+    },
+    {
+      "name": "items"
+    },
+    {
+      "name": "streams"
+    }
+  ]
+}

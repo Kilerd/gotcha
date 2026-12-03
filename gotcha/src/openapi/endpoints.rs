@@ -30,8 +30,10 @@ use crate::{GotchaError, GotchaResult};
 pub struct OpenApiEndpoints {
     /// Path serving the generated JSON document. Defaults to `/openapi.json`.
     pub json_path: String,
-    /// Legacy Redoc UI path. Disabled by default: the bundled Redoc rejects OpenAPI 3.2.
-    /// Use Scalar for generated documents.
+    /// Legacy Redoc UI path. Disabled by default: the bundled Redoc rejects OpenAPI 3.2
+    /// documents. Use Scalar for 3.2 documents, or configure
+    /// [`Gotcha::openapi_version`](crate::Gotcha::openapi_version) with
+    /// [`OpenApiVersion::V3_1`](crate::OpenApiVersion::V3_1) to serve Redoc.
     pub redoc_path: Option<String>,
     /// Scalar UI path, or `None` to disable it. Defaults to `/scalar`.
     pub scalar_path: Option<String>,

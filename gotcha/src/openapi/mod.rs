@@ -29,8 +29,11 @@
 //! }
 //! ```
 //!
-//! Generated documents use OpenAPI 3.2.0. The default endpoints are `/openapi.json` and `/scalar`.
-//! The legacy Redoc UI is disabled by default because it does not support 3.2.
+//! Generated documents default to OpenAPI 3.2.0. Call [`crate::Gotcha::openapi_version`]
+//! (or [`crate::GotchaRouter::openapi_version`]) with [`OpenApiVersion::V3_1`] when consumers
+//! require OpenAPI 3.1.0. The default endpoints are `/openapi.json` and `/scalar`.
+//! The legacy Redoc UI is disabled by default because it rejects 3.2 documents; it works when
+//! [`OpenApiVersion::V3_1`] is selected.
 //! Use [`crate::GotchaRouter::into_openapi`] to export the document without HTTP.
 //!
 //! The document's `info` block defaults to neutral values (`title: "API"`, `version: "0.1.0"`,
@@ -54,6 +57,8 @@ pub mod schematic;
 /// A binary payload, such as a file field in a `multipart/form-data` form.
 pub use schematic::Binary;
 pub(crate) mod transforms;
+mod version;
+pub use version::OpenApiVersion;
 
 /// What one handler argument contributes: either operation parameters or the request body.
 pub type ParamType = Either<Vec<Parameter>, RequestBody>;
@@ -454,7 +459,7 @@ pub(crate) fn drop_removed_response_schemas(spec: &mut OpenAPIV3, dropped: &BTre
 /// A reference may point into a sub-schema (`#/components/schemas/X/properties/value`), which
 /// still reaches component `X`. Percent-encoding and JSON Pointer escapes are decoded before the
 /// name is compared.
-fn collect_schema_references(value: &serde_json::Value, into: &mut Vec<String>) {
+pub(super) fn collect_schema_references(value: &serde_json::Value, into: &mut Vec<String>) {
     match value {
         serde_json::Value::String(text) => {
             if let Some(rest) = text.strip_prefix("#/components/schemas/") {
@@ -521,21 +526,23 @@ fn components_is_empty(components: &Components) -> bool {
 /// `#[api(id = "...")]` ids follow the same rule.
 pub fn generate_openapi(operables: HashMap<(String, Method), &'static Operable>) -> OpenAPIV3 {
     let configs = crate::extract::ExtractorConfigs::default();
-    let (mut spec, dropped) = generate_document(operables, &configs, true, default_info());
+    let (mut spec, dropped) = generate_document(operables, &configs, true, default_info(), OpenApiVersion::default());
     drop_removed_response_schemas(&mut spec, &dropped);
     spec
 }
 
-/// Build the document, also reporting the components registered for responses gotcha removed.
+/// Build the document, also reporting the components registered for responses or 3.2-only fields
+/// gotcha removed.
 ///
 /// The caller applies its OpenAPI transforms and then calls [`drop_removed_response_schemas`],
 /// so a transform can still reference one of those components.
 pub(crate) fn generate_document(
     operables: HashMap<(String, Method), &'static Operable>, configs: &crate::extract::ExtractorConfigs, document_extractor_errors: bool, info: Info,
+    version: OpenApiVersion,
 ) -> (OpenAPIV3, BTreeSet<String>) {
     let mut operables: Vec<_> = operables.into_iter().collect();
     operables.sort_by(|((path_a, method_a), _), ((path_b, method_b), _)| (path_a, method_a.as_str()).cmp(&(path_b, method_b.as_str())));
-    let (mut operations, schemas, dropped) = gotcha_core::registry::collect_with_dropped(|| {
+    let (mut operations, schemas, mut dropped) = gotcha_core::registry::collect_with_dropped(|| {
         operables
             .iter()
             .map(|((path, _), operable)| operable.generate_with_configs(path.clone(), configs, document_extractor_errors))
@@ -562,7 +569,7 @@ pub(crate) fn generate_document(
         components,
         security: None,
         tags: None,
-        openapi: "3.2.0".to_string(),
+        openapi: version.as_str().to_string(),
         external_docs: None,
         extras: None,
     };
@@ -607,6 +614,7 @@ pub(crate) fn generate_document(
     // Documents with no grouped operations stay without a `tags` array rather than gaining an
     // empty one.
     spec.tags = (!document_tags.is_empty()).then_some(document_tags);
+    version::apply_version(&mut spec, version, &mut dropped);
     (spec, dropped)
 }
 
@@ -621,7 +629,7 @@ pub(crate) fn generate_document(
 pub fn generate_openapi_with_configs_and_info(
     operables: HashMap<(String, Method), &'static Operable>, configs: &crate::extract::ExtractorConfigs, document_extractor_errors: bool, info: Info,
 ) -> OpenAPIV3 {
-    let (mut spec, dropped) = generate_document(operables, configs, document_extractor_errors, info);
+    let (mut spec, dropped) = generate_document(operables, configs, document_extractor_errors, info, OpenApiVersion::default());
     drop_removed_response_schemas(&mut spec, &dropped);
     spec
 }

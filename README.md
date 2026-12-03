@@ -488,7 +488,8 @@ Names must be nonempty and use only ASCII letters, digits, `.`, `-`, or `_`. Cho
 explicit name: duplicate overrides also warn and receive distinct module-prefixed names.
 See [the migration guide](https://github.com/Kilerd/gotcha/blob/main/MIGRATION.md#04--05-schema-identity-and-component-names) for details.
 
-Generated documents use OpenAPI 3.2.0 and JSON Schema 2020-12 semantics. See the
+Generated documents default to OpenAPI 3.2.0 and JSON Schema 2020-12 semantics. Call
+`.openapi_version(OpenApiVersion::V3_1)` when downstream tooling requires OpenAPI 3.1.0. See the
 [OpenAPI migration notes](https://github.com/Kilerd/gotcha/blob/main/MIGRATION.md#04--05-openapi-32) for custom schemas and tooling compatibility.
 
 #### Optional and nullable fields
@@ -554,7 +555,8 @@ Documentation HTTP endpoints are disabled by default. Enable them explicitly wit
 
 Use `openapi_endpoints(Some(config))` to customize paths, and `None` to disable all endpoints.
 Set `scalar_path` to `None` to serve only JSON. The legacy `redoc_path` is disabled by default
-because the bundled Redoc does not support OpenAPI 3.2.
+because the bundled Redoc rejects OpenAPI 3.2 documents; enable it together with
+`.openapi_version(OpenApiVersion::V3_1)` if you want to serve Redoc.
 
 ```rust
 # #[cfg(feature = "openapi")]
@@ -567,6 +569,39 @@ let app = Gotcha::new().openapi_endpoints(Some(OpenApiEndpoints {
 }));
 # }
 ```
+
+#### Output version (OpenAPI 3.2 / 3.1)
+
+Generated documents default to OpenAPI `3.2.0`. To target tooling or documentation viewers (such as
+the bundled Redoc UI) that only accept OpenAPI `3.1.0`, set the output version with
+`.openapi_version(OpenApiVersion::V3_1)` on `Gotcha` or `GotchaRouter` (or override
+`GotchaApp::openapi_version`):
+
+```rust
+# #[cfg(feature = "openapi")]
+# {
+use gotcha::{Gotcha, OpenApiVersion};
+
+let spec = Gotcha::new()
+    .openapi_version(OpenApiVersion::V3_1)
+    .into_openapi();
+assert_eq!(spec.openapi, "3.1.0");
+# }
+```
+
+Both offline exports (`into_openapi()`) and `/openapi.json` honour this setting. When targeting
+`OpenApiVersion::V3_1`:
+
+- `openapi` is emitted as `"3.1.0"`.
+- OpenAPI 3.2-only fields — `MediaType.itemSchema` (used by streaming and SSE `item = "..."`
+  declarations), root `$self`, and `discriminator.defaultMapping` — are omitted rather than
+  reinterpreted as whole-body schemas. Component schemas referenced only by omitted `itemSchema`
+  entries are pruned unless referenced elsewhere in the final document.
+- JSON Schema Draft 2020-12 keywords shared by OpenAPI 3.1 and 3.2 (`anyOf` nullability, numeric
+  exclusive bounds, schema `examples`, `$ref` siblings, `contentMediaType`, `contentEncoding`, and
+  `contentSchema`, including `Binary` upload fields) are kept as-is.
+- The setting is application-level (`nest` and `merge` keep the parent's version) and applies before
+  `.openapi(..)` transforms.
 
 `layer` covers every business route already registered on the router, following Axum's ordering;
 `route_layer` covers only requests that match a registered route and leaves the fallback untouched.
