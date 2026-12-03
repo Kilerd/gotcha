@@ -21,6 +21,8 @@ thread_local! {
     static PROBING: Cell<bool> = const { Cell::new(false) };
     /// Identities [`mark_dropped_response`] recorded in the active collection scope.
     static DROPPED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    /// Whether the active collection scope is currently building an OpenAPI 3.2 `itemSchema`.
+    static IN_ITEM_SCHEMA: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Default)]
@@ -32,6 +34,7 @@ struct Entry {
     preferred: String,
     module: String,
     explicit: bool,
+    registered_outside_item: bool,
     schema: Option<Schema>,
 }
 
@@ -218,6 +221,23 @@ pub fn collect<R: SchemaReferences>(f: impl FnOnce() -> R) -> (R, BTreeMap<Strin
     (result, schemas)
 }
 
+/// Run `f` while marking newly registered schemas as originating from an OpenAPI 3.2 `itemSchema`.
+///
+/// Schemas that are also registered outside `itemSchema` (for example by another route, an
+/// overridden inferred response, or a custom `Responsible` registering types for client codegen)
+/// are marked `registered_outside_item` regardless of registration order, so 3.1 downgrades never
+/// prune intentionally retained schemas.
+pub(crate) fn in_item_schema<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IN_ITEM_SCHEMA.set(self.0);
+        }
+    }
+    let _restore = Restore(IN_ITEM_SCHEMA.replace(true));
+    f()
+}
+
 /// Like [`collect`], also returning the component names of the schemas responses marked with
 /// [`mark_dropped_response`] referenced.
 ///
@@ -225,19 +245,42 @@ pub fn collect<R: SchemaReferences>(f: impl FnOnce() -> R) -> (R, BTreeMap<Strin
 /// keys. Nested scopes discard their own records, exactly as they discard their schemas.
 #[doc(hidden)]
 pub fn collect_with_dropped<R: SchemaReferences>(f: impl FnOnce() -> R) -> (R, BTreeMap<String, Schema>, BTreeSet<String>) {
-    struct Restore(Option<Registry>, BTreeSet<String>);
+    let (result, schemas, dropped, _) = collect_with_tracking(f);
+    (result, schemas, dropped)
+}
+
+/// Like [`collect_with_dropped`], also returning the component names of schemas registered outside
+/// any `itemSchema` scope.
+///
+/// Used by OpenAPI 3.1 downgrade pruning so schemas registered on purpose (such as by custom
+/// `Responsible` implementations) are kept even when also used as an `itemSchema`.
+#[doc(hidden)]
+pub fn collect_with_tracking<R: SchemaReferences>(f: impl FnOnce() -> R) -> (R, BTreeMap<String, Schema>, BTreeSet<String>, BTreeSet<String>) {
+    struct Restore(Option<Registry>, BTreeSet<String>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             ACTIVE.with(|active| *active.borrow_mut() = self.0.take());
             DROPPED.with(|dropped| *dropped.borrow_mut() = std::mem::take(&mut self.1));
+            IN_ITEM_SCHEMA.set(self.2);
         }
     }
     let previous_dropped = DROPPED.with(|dropped| std::mem::take(&mut *dropped.borrow_mut()));
-    let _restore = Restore(ACTIVE.with(|active| active.borrow_mut().replace(Registry::default())), previous_dropped);
+    let previous_in_item = IN_ITEM_SCHEMA.replace(false);
+    let _restore = Restore(
+        ACTIVE.with(|active| active.borrow_mut().replace(Registry::default())),
+        previous_dropped,
+        previous_in_item,
+    );
     let mut result = f();
     let registry = ACTIVE.with(|active| active.borrow_mut().take()).expect("active collection");
     let names = registry.names();
     let dropped = DROPPED.with(|dropped| dropped.borrow().iter().filter_map(|identity| names.get(identity).cloned()).collect());
+    let registered_outside_item = registry
+        .entries
+        .iter()
+        .filter(|(_, entry)| entry.registered_outside_item)
+        .map(|(identity, _)| names[identity].clone())
+        .collect();
     let references = names.iter().map(|(identity, name)| (temporary_reference(identity), reference(name))).collect();
     result.resolve_schema_references(&references);
     let schemas = registry
@@ -249,7 +292,7 @@ pub fn collect_with_dropped<R: SchemaReferences>(f: impl FnOnce() -> R) -> (R, B
             (names[&identity].clone(), schema)
         })
         .collect();
-    (result, schemas, dropped)
+    (result, schemas, dropped, registered_outside_item)
 }
 
 /// The identities the active collection scope held at one point.
@@ -637,19 +680,30 @@ fn register(identity: &str, preferred: String, module: &str, explicit: bool, req
     if !collecting {
         return build();
     }
-    let known = ACTIVE.with(|active| active.borrow().as_ref().unwrap().entries.contains_key(identity));
-    if !known {
-        ACTIVE.with(|active| {
-            active.borrow_mut().as_mut().unwrap().entries.insert(
+    let outside_item = !IN_ITEM_SCHEMA.get();
+    let known = ACTIVE.with(|active| {
+        let mut active = active.borrow_mut();
+        let entries = &mut active.as_mut().unwrap().entries;
+        if let Some(entry) = entries.get_mut(identity) {
+            if outside_item {
+                entry.registered_outside_item = true;
+            }
+            true
+        } else {
+            entries.insert(
                 identity.to_owned(),
                 Entry {
                     preferred,
                     module: module.to_owned(),
                     explicit,
+                    registered_outside_item: outside_item,
                     schema: None,
                 },
             );
-        });
+            false
+        }
+    });
+    if !known {
         let built = build();
         ACTIVE.with(|active| active.borrow_mut().as_mut().unwrap().entries.get_mut(identity).unwrap().schema = Some(built.schema));
     }

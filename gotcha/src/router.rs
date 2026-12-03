@@ -63,6 +63,10 @@ pub struct GotchaRouter<State = ()> {
     /// application, so `nest` and `merge` keep the parent's value rather than merging children.
     #[cfg(feature = "openapi")]
     openapi_info: oas::Info,
+    /// Target OpenAPI Specification version for the generated document. Application-level, so
+    /// `nest` and `merge` keep the parent's value.
+    #[cfg(feature = "openapi")]
+    openapi_version: crate::OpenApiVersion,
     /// Per-extractor rejection configurations, applied when the application is assembled.
     pub(crate) extractor_configs: crate::extract::ExtractorConfigs,
     /// Whether operations document Gotcha's extractor rejection responses.
@@ -79,6 +83,8 @@ impl<State: Clone + Send + Sync + 'static> Default for GotchaRouter<State> {
             openapi_transforms: Default::default(),
             #[cfg(feature = "openapi")]
             openapi_info: crate::openapi::default_info(),
+            #[cfg(feature = "openapi")]
+            openapi_version: crate::OpenApiVersion::default(),
             extractor_configs: Default::default(),
             #[cfg(feature = "openapi")]
             document_extractor_errors: true,
@@ -193,6 +199,8 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
             openapi_transforms: self.openapi_transforms.with_child(router.openapi_transforms),
             #[cfg(feature = "openapi")]
             openapi_info: self.openapi_info,
+            #[cfg(feature = "openapi")]
+            openapi_version: self.openapi_version,
             extractor_configs: self.extractor_configs,
             #[cfg(feature = "openapi")]
             document_extractor_errors: self.document_extractor_errors,
@@ -219,6 +227,8 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
             openapi_transforms: self.openapi_transforms.with_child(other.openapi_transforms),
             #[cfg(feature = "openapi")]
             openapi_info: self.openapi_info,
+            #[cfg(feature = "openapi")]
+            openapi_version: self.openapi_version,
             extractor_configs: self.extractor_configs,
             #[cfg(feature = "openapi")]
             document_extractor_errors: self.document_extractor_errors,
@@ -422,6 +432,24 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
         self
     }
 
+    /// Select the OpenAPI Specification version used by [`Self::into_openapi`] and documentation
+    /// endpoints.
+    ///
+    /// Defaults to [`OpenApiVersion::V3_2`](crate::OpenApiVersion::V3_2). Pass
+    /// [`OpenApiVersion::V3_1`](crate::OpenApiVersion::V3_1) to emit `"3.1.0"` and omit OpenAPI
+    /// 3.2-only fields such as `MediaType::itemSchema`. The application builder's
+    /// [`openapi_version`](crate::Gotcha::openapi_version) forwards its value here.
+    ///
+    /// The setting is application-level: `nest` and `merge` keep the parent's value, and the last
+    /// call wins. `spec.openapi` is set before [`Self::openapi`] transforms run so transforms see
+    /// the target version; when targeting 3.1, 3.2-only fields are stripped after transforms and
+    /// before final schema pruning so transform-added 3.2 fields cannot leak into 3.1 output.
+    #[cfg(feature = "openapi")]
+    pub fn openapi_version(mut self, version: crate::OpenApiVersion) -> Self {
+        self.openapi_version = version;
+        self
+    }
+
     /// Include or omit the rejection responses of the Gotcha extractor providers.
     ///
     /// Documentation adds them by default: every operation documents the statuses its `Json`,
@@ -440,11 +468,20 @@ impl<State: Clone + Send + Sync + 'static> GotchaRouter<State> {
 
     #[cfg(feature = "openapi")]
     pub(crate) fn into_openapi_parts(mut self) -> (Router<State>, oas::OpenAPIV3, crate::extract::ExtractorConfigs) {
-        // Drop removed-response components only after every transform has run: a transform may
-        // reference one of them from `paths`, `webhooks` or another `components` section.
-        let (spec, dropped) = crate::openapi::generate_document(self.operations, &self.extractor_configs, self.document_extractor_errors, self.openapi_info);
+        // Set `spec.openapi` before transforms so callbacks observe the target version, then
+        // strip 3.2-only fields (including any added by transforms) for 3.1 before pruning
+        // removed-response and item-only components.
+        let (spec, dropped_responses, registered_outside_item) = crate::openapi::generate_document(
+            self.operations,
+            &self.extractor_configs,
+            self.document_extractor_errors,
+            self.openapi_info,
+            self.openapi_version,
+        );
         let mut spec = self.openapi_transforms.apply(spec);
-        crate::openapi::drop_removed_response_schemas(&mut spec, &dropped);
+        let mut dropped_items = std::collections::BTreeSet::new();
+        crate::openapi::apply_version(&mut spec, self.openapi_version, &mut dropped_items);
+        crate::openapi::drop_removed_response_schemas(&mut spec, &dropped_responses, &dropped_items, &registered_outside_item);
         let configs = std::mem::take(&mut self.extractor_configs);
         (self.router, spec, configs)
     }

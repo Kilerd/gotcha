@@ -1141,6 +1141,37 @@ where
         self
     }
 
+    /// Select the OpenAPI Specification version emitted by documentation endpoints and
+    /// [`Self::into_openapi`].
+    ///
+    /// Defaults to [`OpenApiVersion::V3_2`](crate::OpenApiVersion::V3_2) (`"3.2.0"`). Pass
+    /// [`OpenApiVersion::V3_1`](crate::OpenApiVersion::V3_1) (`"3.1.0"`) when downstream tooling
+    /// — such as bundled Redoc or 3.1-only validators — requires an OpenAPI 3.1 document. When
+    /// targeting 3.1, OpenAPI 3.2-only fields such as `MediaType::itemSchema` are omitted while
+    /// JSON Schema Draft 2020-12 constructs shared by 3.1 and 3.2 (including `contentMediaType`
+    /// and `contentSchema`) are preserved.
+    ///
+    /// ```rust
+    /// # #[cfg(feature = "openapi")]
+    /// # {
+    /// use gotcha::{Gotcha, OpenApiVersion};
+    ///
+    /// let spec = Gotcha::new().openapi_version(OpenApiVersion::V3_1).into_openapi();
+    /// assert_eq!(spec.openapi, "3.1.0");
+    /// # }
+    /// ```
+    ///
+    /// The version applies to the whole application, so `nest` and `merge` keep the parent's
+    /// value, and the last call wins. `spec.openapi` is set before [`Self::openapi`] transforms
+    /// run so transforms see the target version; when targeting 3.1, 3.2-only fields (including
+    /// any introduced by transforms) are stripped after transforms and before final schema
+    /// pruning.
+    #[cfg(feature = "openapi")]
+    pub fn openapi_version(mut self, version: crate::OpenApiVersion) -> Self {
+        self.router = self.router.openapi_version(version);
+        self
+    }
+
     /// Register background tasks.
     ///
     /// The closure receives a [`TaskScheduler`](crate::TaskScheduler) when the

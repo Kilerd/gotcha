@@ -78,7 +78,7 @@ pub use oas;
 
 #[cfg(feature = "openapi")]
 #[cfg_attr(docsrs, doc(cfg(feature = "openapi")))]
-pub use crate::openapi::{OpenApiEndpoints, Operable};
+pub use crate::openapi::{OpenApiEndpoints, OpenApiVersion, Operable};
 pub use crate::params::{Cookie, CookieParam, Header, HeaderParam, ParamRejection};
 pub use crate::validation::{flatten_errors, Valid, ValidRejection};
 /// The header types [`TypedHeader`] works with. `TypedHeader<T>` documents itself as an OpenAPI
@@ -406,6 +406,16 @@ pub trait GotchaApp: Sized + Send + Sync {
         crate::openapi::default_info()
     }
 
+    /// Select the OpenAPI Specification version used by served documents and
+    /// [`Self::openapi_document`]. Defaults to [`OpenApiVersion::V3_2`].
+    ///
+    /// [`Gotcha::openapi_version`] is the builder equivalent. Exporting directly from `routes(..)`
+    /// does not see this hook; pass the value through with [`GotchaRouter::openapi_version`].
+    #[cfg(feature = "openapi")]
+    fn openapi_version(&self) -> OpenApiVersion {
+        OpenApiVersion::default()
+    }
+
     /// Select the application's Prometheus metrics endpoint. Defaults to `None` (disabled).
     /// Return `Some(MetricsEndpoint::default())` to record HTTP metrics for the business routes
     /// and serve them at `/metrics`; [`Gotcha::metrics`] is the builder equivalent.
@@ -484,6 +494,7 @@ pub trait GotchaApp: Sized + Send + Sync {
         self.routes(GotchaRouter::default())
             .with_extractor_configs(self.extractor_configs())
             .openapi_info(self.openapi_info())
+            .openapi_version(self.openapi_version())
             .document_extractor_errors(self.document_extractor_errors())
             .into_openapi()
     }
@@ -525,6 +536,7 @@ pub trait GotchaApp: Sized + Send + Sync {
             #[cfg(feature = "openapi")]
             let router = router
                 .openapi_info(self.openapi_info())
+                .openapi_version(self.openapi_version())
                 .document_extractor_errors(self.document_extractor_errors());
             assembly::assemble(
                 router,
