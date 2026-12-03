@@ -1,5 +1,6 @@
 # Migration Guide
 
+- [Unreleased: security schemes and `Operable::security`](#unreleased-security-schemes-and-operable-security)
 - [0.4 → 0.5](#04--05) — start here: what most applications change, then every change
   - [built-in extractors report provider keys](#04--05-built-in-extractors-report-provider-keys)
   - [additive configuration sources](#04--05-additive-configuration-sources)
@@ -47,6 +48,76 @@
   - [default configuration sources](#04--05-default-configuration-sources)
 - [0.3 → 0.4](#03--04) — **every application must edit its route paths and configuration file**
 - [0.2 → 0.3: API simplification](#02--03-api-simplification)
+
+---
+
+# Unreleased: security schemes and `Operable::security`
+
+This change affects four groups of existing applications:
+
+1. **Applications using `#[api(security = "...")]` without declaring the scheme in `components.securitySchemes`.**
+   OpenAPI security validation now runs on every router assembly path (`run`, `bind`, `into_router`,
+   `build_router`) as well as document export (`try_into_openapi`, `try_openapi_document`,
+   `into_openapi`, `openapi_document`). Referencing a scheme missing from
+   `components.securitySchemes` returns an error when OpenAPI endpoints are enabled, when no
+   `.openapi(..)` transforms are registered, or on fallible export — and panics in `into_openapi()`
+   / `openapi_document()`. Declare every referenced scheme with `.security_scheme(name, scheme)`
+   (or in an `.openapi(..)` transform):
+
+   ```rust
+   use gotcha::{Gotcha, SecuritySchemeBuilder};
+
+   let app = Gotcha::new()
+       .security_scheme("bearerAuth", SecuritySchemeBuilder::http_bearer().bearer_format("JWT"))
+       .get("/profile", profile);
+   ```
+
+2. **Applications whose `#[api(security = "...")]` scheme name contains characters outside `[A-Za-z0-9._-]`.**
+   Scheme names are now validated at compile time against OpenAPI's Components Object key pattern
+   (`^[A-Za-z0-9._-]+$`). Rename any scheme containing spaces, slashes, or other characters (for
+   example `"bearer auth"` → `"bearerAuth"` or `"bearer-auth"`).
+
+3. **Callers constructing `gotcha::openapi::Operable` struct literals manually.**
+   `Operable::security` changed from `Option<&'static str>` to
+   `Option<&'static [gotcha::openapi::SecurityAlternative]>` so descriptors can express OR
+   alternatives, compound AND requirements, explicit public overrides (`Some(&[])` → `[]`),
+   optional authentication (`SecurityAlternative::OPTIONAL` → `{}`), and per-scheme scopes. Both
+   `OperationSecurity` and `SecurityAlternative` are `#[non_exhaustive]`; construct them with their
+   `const fn` constructors (`OperationSecurity::scheme`, `OperationSecurity::new`,
+   `SecurityAlternative::all`, and `SecurityAlternative::OPTIONAL`) rather than struct literals:
+
+   ```rust
+   use gotcha::openapi::{Operable, OperationSecurity, SecurityAlternative};
+
+   // Before
+   Operable {
+       security: Some("bearerAuth"),
+       ..
+   }
+
+   // After
+   Operable {
+       security: Some(&[SecurityAlternative::all(&[OperationSecurity::scheme("bearerAuth")])]),
+       ..
+   }
+   ```
+
+   `security: None` stays unchanged for operations that inherit top-level `security`; use
+   `Some(&[])` to explicitly override top-level security with `"security": []`.
+
+4. **Applications declaring `components.securitySchemes` inside `.openapi(..)` transforms (including OAuth2 `clientCredentials` or `password` flows).**
+   - When OpenAPI endpoints are disabled, Gotcha never executes `.openapi(..)` transforms at
+     startup; if an operation references a scheme not registered via `.security_scheme(..)`,
+     startup logs a `tracing::warn!` and succeeds. Move supported schemes (`http`, `apiKey`,
+     `openIdConnect`, and OAuth2 `authorizationCode` / `implicit`) to `.security_scheme(..)` to
+     get startup-time validation even with docs disabled.
+   - When OpenAPI endpoints are enabled or exporting, schemes declared via `.openapi(..)` continue
+     to satisfy operation reference checks. If a transform declares a scheme whose shape violates
+     OpenAPI 3.1/3.2 (such as OAuth2 `clientCredentials` or `password`, where `oas 0.3`
+     unconditionally serializes `authorizationUrl`), Gotcha logs a `tracing::warn!` instead of
+     blocking startup so existing 0.5 applications keep working. Do not move `clientCredentials` or
+     `password` flows to `.security_scheme(..)` (which strictly rejects invalid shapes) until
+     Gotcha upgrades to `oas 0.4+`.
 
 ---
 

@@ -1,0 +1,5 @@
+error: duplicate security scheme in all(...)
+ --> tests/fail/security/duplicate_scheme_in_all.rs:3:34
+  |
+3 | #[api(security(all("bearerAuth", "bearerAuth" = ["read"])))]
+  |                                  ^^^^^^^^^^^^

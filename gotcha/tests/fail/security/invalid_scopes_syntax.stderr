@@ -1,0 +1,5 @@
+error: expected ["scope", ...] after '='
+ --> tests/fail/security/invalid_scopes_syntax.rs:3:27
+  |
+3 | #[api(security("oauth2" = "read:items"))]
+  |                           ^^^^^^^^^^^^

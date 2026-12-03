@@ -1,0 +1,5 @@
+error: duplicate security scope
+ --> tests/fail/security/duplicate_scope.rs:3:42
+  |
+3 | #[api(security("oauth2" = ["read:items", "read:items"]))]
+  |                                          ^^^^^^^^^^^^

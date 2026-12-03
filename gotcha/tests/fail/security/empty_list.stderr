@@ -1,0 +1,5 @@
+error: security(...) must declare at least one security scheme (use security(none) for [])
+ --> tests/fail/security/empty_list.rs:3:7
+  |
+3 | #[api(security())]
+  |       ^^^^^^^^

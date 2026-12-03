@@ -1,0 +1,346 @@
+{
+  "components": {
+    "schemas": {
+      "Record": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "apiKeyHeader": {
+        "description": "API key header",
+        "in": "header",
+        "name": "X-API-Key",
+        "type": "apiKey"
+      },
+      "apiKeyQuery": {
+        "in": "query",
+        "name": "api_key",
+        "type": "apiKey"
+      },
+      "basicAuth": {
+        "description": "HTTP Basic credentials",
+        "scheme": "basic",
+        "type": "http"
+      },
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "description": "Session JWT bearer token",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "oauth2": {
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "https://auth.example.com/authorize",
+            "scopes": {
+              "admin": "Full administrative access",
+              "read:records": "Read records",
+              "write:records": "Write records"
+            },
+            "tokenUrl": "https://auth.example.com/token"
+          },
+          "implicit": {
+            "authorizationUrl": "https://auth.example.com/authorize",
+            "scopes": {
+              "read:records": "Read records"
+            }
+          }
+        },
+        "type": "oauth2"
+      },
+      "oidc": {
+        "openIdConnectUrl": "https://auth.example.com/.well-known/openid-configuration",
+        "type": "openIdConnect"
+      },
+      "sessionCookie": {
+        "description": "HTTP-only session cookie",
+        "in": "cookie",
+        "name": "session_id",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.2.0",
+  "paths": {
+    "/admin/tiered": {
+      "post": {
+        "deprecated": false,
+        "description": "Distinct scope sets for the same scheme expressed as OR alternatives.",
+        "operationId": "tiered_scopes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "text response"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "admin"
+            ]
+          },
+          {
+            "oauth2": [
+              "read:records",
+              "write:records"
+            ]
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Tiered Scopes",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/catalog": {
+      "get": {
+        "deprecated": false,
+        "description": "Optional anonymous endpoint (`\"security\": [{}]`).",
+        "operationId": "optional_catalog",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "JSON response"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Optional Catalog",
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "deprecated": false,
+        "operationId": "public_health",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "text response"
+          }
+        },
+        "summary": "Public Health",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/login": {
+      "post": {
+        "deprecated": false,
+        "description": "Explicit public override (`\"security\": []`) overriding any top-level `security`.",
+        "operationId": "explicit_public_login",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "text response"
+          }
+        },
+        "security": [],
+        "summary": "Explicit Public Login",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/records/compound": {
+      "post": {
+        "deprecated": false,
+        "description": "Compound AND requirement (`all(...)`) combined with an OR alternative and optional anonymous access.",
+        "operationId": "compound_and_or_optional",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "JSON response"
+          }
+        },
+        "security": [
+          {
+            "apiKeyHeader": [],
+            "bearerAuth": []
+          },
+          {
+            "oauth2": [
+              "read:records"
+            ],
+            "sessionCookie": []
+          },
+          {}
+        ],
+        "summary": "Compound And Or Optional",
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/records/legacy": {
+      "get": {
+        "deprecated": false,
+        "description": "Backward-compatible single-scheme shorthand (`security = \"bearerAuth\"`).",
+        "operationId": "legacy_single_scheme",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "JSON response"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Legacy Single Scheme",
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/records/multi": {
+      "get": {
+        "deprecated": false,
+        "description": "Multiple alternative schemes (OR): bearer JWT, header API key, or session cookie.",
+        "operationId": "multi_scheme_or",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "JSON response"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyHeader": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Multi Scheme Or",
+        "tags": [
+          "records"
+        ]
+      }
+    },
+    "/records/scoped": {
+      "post": {
+        "deprecated": false,
+        "description": "Mix of scoped OAuth2 / token alternatives and unscoped API key.",
+        "operationId": "scoped_and_or",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "JSON response"
+          }
+        },
+        "security": [
+          {
+            "oauth2": [
+              "read:records",
+              "write:records"
+            ]
+          },
+          {
+            "apiKeyQuery": []
+          },
+          {
+            "oidc": [
+              "openid",
+              "profile"
+            ]
+          }
+        ],
+        "summary": "Scoped And Or",
+        "tags": [
+          "records"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "admin"
+    },
+    {
+      "name": "records"
+    },
+    {
+      "name": "system"
+    }
+  ]
+}

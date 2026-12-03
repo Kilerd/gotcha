@@ -664,6 +664,69 @@ complete document: top-level `security` is global even when set by a child. Use 
 security for individual routes. Later writes win; maps and lists are not implicitly merged.
 See [the migration guide](https://github.com/Kilerd/gotcha/blob/main/MIGRATION.md#04--05-openapi-transform-composition) for details.
 
+#### Security schemes and operation requirements
+
+Declare reusable `components.securitySchemes` on `Gotcha` or `GotchaRouter` with
+`.security_scheme(name, scheme)` (using `SecuritySchemeBuilder` helpers for HTTP Bearer/Basic,
+header, cookie, or query API keys, OAuth2 `authorizationCode`/`implicit` flows, and OpenID
+Connect, or a raw `oas::SecurityScheme`), and attach per-operation requirements with
+`#[api(security = ...)]` or `#[api(security(...))]`:
+
+```rust
+# #[cfg(feature = "openapi")]
+# {
+use gotcha::{api, Gotcha, SecuritySchemeBuilder};
+
+// Single scheme without scopes (shorthand):
+#[api(security = "bearerAuth")]
+async fn profile() -> String {
+    "ok".into()
+}
+
+// Multiple OR alternatives, scopes, compound AND (`all(...)`), and optional anonymous access:
+#[api(security(
+    "bearerAuth",
+    "oidc" = ["read:items", "write:items"],
+    all("apiKey", "sessionCookie"),
+    optional
+))]
+async fn list_items() -> String {
+    "items".into()
+}
+
+// Explicit public override (`"security": []`, overriding any top-level `spec.security`):
+#[api(security(none))]
+async fn login() -> String {
+    "login".into()
+}
+
+let spec = Gotcha::new()
+    .security_scheme("bearerAuth", SecuritySchemeBuilder::http_bearer().bearer_format("JWT"))
+    .security_scheme("apiKey", SecuritySchemeBuilder::api_key_header("X-API-Key"))
+    .security_scheme("sessionCookie", SecuritySchemeBuilder::api_key_cookie("session_id"))
+    .security_scheme("oidc", SecuritySchemeBuilder::open_id_connect("https://auth.example.com/.well-known/openid-configuration"))
+    .get("/profile", profile)
+    .get("/items", list_items)
+    .post("/login", login)
+    .try_into_openapi()
+    .unwrap();
+assert!(spec.components.unwrap().security_schemes.unwrap().contains_key("bearerAuth"));
+# }
+```
+
+Schemes declared via `.security_scheme(..)` are strictly validated against OpenAPI 3.1/3.2
+constraints (rejecting invalid names, `apiKey` in `path`, non-bearer `bearerFormat`, and OAuth2
+`clientCredentials` / `password` flows that `oas 0.3` cannot serialize validly). When OpenAPI
+documentation endpoints are enabled (or during `try_into_openapi()` / `into_openapi()`), every
+scheme referenced by an operation or top-level `security` must exist in the final
+`components.securitySchemes` (after `.openapi(..)` transforms run): missing schemes fail startup /
+`try_into_openapi()` (and panic in `into_openapi()`), while transform-declared schemes with shape
+issues emit a `tracing::warn!` without blocking startup. When OpenAPI endpoints are disabled,
+`.openapi(..)` transforms are never run: missing builder-declared schemes fail startup when no
+transforms are registered and log a `tracing::warn!` when transforms are present. `nest` and
+`merge` inherit child `.security_scheme(..)` declarations with the parent winning on key
+collisions.
+
 Response contracts come from HTTP return types: `Json<T>` documents JSON, `String` documents
 plain text, `Html<T>` documents HTML, and byte bodies document binary content. `Schematic` only
 describes data. Use `WithStatus<T, STATUS>` for a status shared by the response and its document:

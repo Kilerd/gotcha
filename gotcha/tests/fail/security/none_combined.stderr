@@ -1,0 +1,5 @@
+error: none cannot be combined with other security requirements (use optional to allow anonymous access alongside a scheme)
+ --> tests/fail/security/none_combined.rs:3:16
+  |
+3 | #[api(security(none, "bearerAuth"))]
+  |                ^^^^

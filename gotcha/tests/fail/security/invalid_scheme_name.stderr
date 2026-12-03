@@ -1,0 +1,5 @@
+error: security scheme name must contain only ASCII letters, digits, '.', '-' or '_'
+ --> tests/fail/security/invalid_scheme_name.rs:3:18
+  |
+3 | #[api(security = "bearer auth")]
+  |                  ^^^^^^^^^^^^^

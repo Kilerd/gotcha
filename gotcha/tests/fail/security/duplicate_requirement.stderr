@@ -1,0 +1,5 @@
+error: duplicate security requirement
+ --> tests/fail/security/duplicate_requirement.rs:3:30
+  |
+3 | #[api(security("bearerAuth", "bearerAuth"))]
+  |                              ^^^^^^^^^^^^

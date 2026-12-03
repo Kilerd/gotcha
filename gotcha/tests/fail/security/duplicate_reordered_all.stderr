@@ -1,0 +1,5 @@
+error: duplicate security requirement
+ --> tests/fail/security/duplicate_reordered_all.rs:3:45
+  |
+3 | #[api(security(all("bearerAuth", "apiKey"), all("apiKey", "bearerAuth")))]
+  |                                             ^^^

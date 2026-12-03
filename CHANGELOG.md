@@ -5,6 +5,35 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- `Operable::security` now stores `Option<&'static [SecurityAlternative]>` instead of
+  `Option<&'static str>` to express OR alternatives, compound AND requirements, explicit public
+  overrides (`[]`), optional authentication (`[{}]`), and per-scheme scopes. `OperationSecurity`
+  and `SecurityAlternative` are `#[non_exhaustive]` and constructed via `const fn` constructors
+  (`OperationSecurity::scheme`, `OperationSecurity::new`, `SecurityAlternative::all`,
+  `SecurityAlternative::OPTIONAL`). Manual `Operable` struct literals must be updated.
+  [Guide](MIGRATION.md#unreleased-security-schemes-and-operable-security)
+  ([#219](https://github.com/Kilerd/gotcha/pull/219))
+- OpenAPI security validation now runs on router assembly (`run`, `bind`, `into_router`,
+  `build_router`) as well as document export (`try_into_openapi`, `into_openapi`,
+  `try_openapi_document`, `openapi_document`). Builder-declared `.security_scheme(..)` entries are
+  always strictly validated (rejecting invalid keys, `apiKey` in `path`, non-bearer `bearerFormat`,
+  and OAuth2 `clientCredentials`/`password` flows that `oas 0.3` cannot serialize validly). When
+  documentation endpoints are enabled or exporting, operations or top-level `security` referencing
+  a scheme missing from `components.securitySchemes` fail with an error (or panic in
+  `into_openapi()` / `openapi_document()`); transform-declared schemes count as declared and emit
+  a `tracing::warn!` if their shape has validation issues. When documentation endpoints are
+  disabled, `.openapi(..)` transforms are never run: missing builder schemes fail startup if no
+  transforms are registered and emit a `tracing::warn!` if transforms are present.
+  [Guide](MIGRATION.md#unreleased-security-schemes-and-operable-security)
+  ([#219](https://github.com/Kilerd/gotcha/pull/219))
+- `#[api(security ...)]` now validates security scheme names at compile time against OpenAPI's
+  Components Object key alphabet (`[A-Za-z0-9._-]+`); previously accepted names containing spaces
+  or other characters now fail to compile.
+  [Guide](MIGRATION.md#unreleased-security-schemes-and-operable-security)
+  ([#219](https://github.com/Kilerd/gotcha/pull/219))
+
 ### Added
 
 - Configurable OpenAPI output version via `OpenApiVersion` (`V3_1`, `V3_2`), `Gotcha::openapi_version`,
@@ -31,6 +60,21 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   sensitive configuration fields. Deserializes transparently from `T` with redacted deserialization
   errors, always formats as `***` for `Debug`, deliberately omits `Display`, `Serialize`, `Deref`,
   and `PartialEq`, and exposes the inner value explicitly via `expose()` and `into_inner()`.
+- `#[api(security(...))]` now supports multiple alternative security schemes (OR semantics),
+  per-scheme scopes, compound AND requirements (`all(...)`), optional anonymous access (`optional`
+  → `{}`), and explicit public overrides (`none` → `[]`), e.g.
+  `#[api(security("bearerAuth", "oauth2" = ["read:items"], all("bearerAuth", "apiKey"), optional))]`
+  and `#[api(security(none))]`. The existing single-scheme shorthand `#[api(security = "bearerAuth")]`
+  continues to emit `[{"bearerAuth": []}]`.
+  ([#219](https://github.com/Kilerd/gotcha/pull/219))
+- `SecuritySchemeBuilder` (`http_bearer`, `http_basic`, `http`, `api_key_header`, `api_key_cookie`,
+  `api_key_query`, `oauth2`, `open_id_connect`, `.bearer_format(..)`, `.description(..)`) and
+  `.security_scheme(name, scheme)` on `Gotcha` and `GotchaRouter` (plus `GotchaApp::security_schemes`)
+  to declare `components.securitySchemes`.
+  ([#219](https://github.com/Kilerd/gotcha/pull/219))
+- Fallible export methods `Gotcha::try_into_openapi`, `GotchaRouter::try_into_openapi`, and
+  `GotchaApp::try_openapi_document`.
+  ([#219](https://github.com/Kilerd/gotcha/pull/219))
 
 ### Changed
 

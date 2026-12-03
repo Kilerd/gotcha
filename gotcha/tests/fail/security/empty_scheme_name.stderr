@@ -1,0 +1,5 @@
+error: security scheme name must not be empty
+ --> tests/fail/security/empty_scheme_name.rs:3:18
+  |
+3 | #[api(security = "")]
+  |                  ^^

@@ -5,8 +5,9 @@ use axum::Router;
 use crate::{GotchaResult, GotchaRouter};
 
 pub(crate) fn assemble<State: Clone + Send + Sync + 'static>(
-    mut router: GotchaRouter<State>, state: State, #[cfg(feature = "openapi")] endpoints: Option<crate::OpenApiEndpoints>,
-    #[cfg(feature = "prometheus")] metrics: Option<crate::MetricsEndpoint>, finish: impl FnOnce(Router, &State) -> GotchaResult<Router>,
+    #[cfg_attr(feature = "openapi", allow(unused_mut))] mut router: GotchaRouter<State>, state: State,
+    #[cfg(feature = "openapi")] endpoints: Option<crate::OpenApiEndpoints>, #[cfg(feature = "prometheus")] metrics: Option<crate::MetricsEndpoint>,
+    finish: impl FnOnce(Router, &State) -> GotchaResult<Router>,
 ) -> GotchaResult<Router> {
     // `with_state` consumes the state, so keep the context the finish hook should observe.
     let context = state.clone();
@@ -18,12 +19,12 @@ pub(crate) fn assemble<State: Clone + Send + Sync + 'static>(
             if let Some(metrics) = &metrics {
                 metrics.ensure_no_openapi_conflict(&endpoints)?;
             }
-            let (router, spec, configs) = router.into_openapi_parts();
+            let (router, spec, configs) = router.into_openapi_parts()?;
             (router.with_state(state), configs, Some((endpoints, spec)))
         }
         None => {
-            let configs = std::mem::take(&mut router.extractor_configs);
-            (router.into_axum_router(state), configs, None)
+            let (router, configs) = router.validate_security_without_endpoints()?;
+            (router.with_state(state), configs, None)
         }
     };
     #[cfg(not(feature = "openapi"))]
