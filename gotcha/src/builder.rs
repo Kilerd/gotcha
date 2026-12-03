@@ -173,11 +173,12 @@ pub struct EmptyState {}
 /// that differ by `..` or a symlink count as separate files.
 ///
 /// Values may reference environment variables with `${VAR}` and other configuration paths with
-/// `${app.database.name}`. By default (lenient mode), a variable or path that is not set resolves
-/// to an empty string and substitution does not fail the load. Call [`Self::strict_config_vars`]
-/// with `true` to fail loading on missing variables unless an explicit default such as
-/// `${VAR:-default}` is provided. An environment-only `APP_SERVER__PORT` is coerced without a
-/// configuration file. For a different set or order of sources, use [`Self::build_config`].
+/// `${database.name}`. By default (lenient mode), a variable or path that is not set resolves to
+/// an empty string and substitution does not fail the load. Call [`Self::strict_config_vars`] with
+/// `true` to fail loading on missing variables or malformed `${` syntax unless an explicit default
+/// (`${VAR:-default}`) or escape (`$${...}`) is used. An environment-only `APP_SERVER__PORT` is
+/// coerced without a configuration file. For a different set or order of sources, use
+/// [`Self::build_config`].
 pub struct Gotcha<S = EmptyState, C = EmptyConfig>
 where
     S: Clone + Send + Sync + 'static,
@@ -473,13 +474,15 @@ where
         self
     }
 
-    /// Control whether missing `${VAR}` and `${path}` placeholders fail configuration loading.
+    /// Control whether missing `${VAR}` and `${path}` placeholders (or malformed `${` syntax) fail
+    /// configuration loading.
     ///
     /// Defaults to `false` (lenient), matching `mofa`'s built-in variable processors where unset
     /// variables resolve to an empty string. Pass `true` to enable strict mode on the automatic
-    /// and `with_*` configuration sources: any missing environment variable (`[A-Z][A-Z0-9_]*`) or
-    /// configuration path (`[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*`) fails startup unless the
-    /// placeholder gives an explicit default (`${VAR:-default}` or `${VAR:-}`).
+    /// and `with_*` configuration sources: any missing environment variable (`[A-Z][A-Z0-9_]*`),
+    /// missing or non-scalar configuration path (`[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*`), or
+    /// malformed/unclosed `${` fails startup unless the placeholder gives an explicit default
+    /// (`${VAR:-default}` or `${VAR:-}`) or escapes a literal `${` as `$${`.
     ///
     /// The last call wins. Loading errors pass through [`Self::config_error_policy`]. As with
     /// [`Self::with_file_config`] and friends, [`Self::config`], [`Self::build_config`], and

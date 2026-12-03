@@ -1300,8 +1300,9 @@ Configuration supports:
 - Environment variable resolution inside values: `${ENV_VAR}`. By default (lenient mode), an unset
   variable resolves to an empty string; opt into strict mode with `.strict_config_vars(true)` or
   `ConfigBuilder::strict_vars()` to fail on missing variables instead.
-- Path variable resolution: `${app.database.name}`. By default, a missing path resolves to an empty
-  string; strict mode fails on missing, non-string, or circular paths.
+- Path variable resolution: `${database.name}`. By default, a missing path resolves to an empty
+  string; strict mode interpolates strings and scalars (integers, floats, booleans, datetimes) and
+  fails on missing, non-scalar (table/array), or circular paths.
 - Profile-based overrides via `GOTCHA_ACTIVE_PROFILE` environment variable
 - Environment overrides with the `APP_` prefix, where `__` separates nested sections:
 
@@ -1431,17 +1432,27 @@ In strict mode:
 - `${VAR}` fails if `VAR` is unset or not valid UTF-8.
 - `${VAR:-default}` and `${VAR:-}` supply an explicit fallback used when `VAR` is unset or empty
   (defaults may nest other placeholders, e.g. `${PRIMARY_HOST:-${FALLBACK_HOST:-127.0.0.1}}`).
-- `${path.to.key}` and `${path.to.key:-default}` resolve configuration paths and fail when the path
-  is missing, points to a non-string value, or forms a cycle.
-- Resolved environment variable values are not re-scanned for further `${...}` placeholders.
-- Error messages name each missing variable and its configuration path, and never include values.
+- `${path.to.key}` and `${path.to.key:-default}` resolve configuration paths: strings and scalar
+  values (integers, floats, booleans, and datetimes) are interpolated as strings, while missing
+  paths, tables, arrays, and circular references fail loading.
+- `$${...}` escapes a literal `${...}` (for example `url_template = "/users/$${id}"` resolves to
+  `"/users/${id}"`). Any unescaped `${` that does not form a valid placeholder (such as
+  `${API_KEY-x}` or an unclosed `${API_KEY`) fails loading with the config path and byte offset
+  without echoing any value fragment.
+- Values resolved from `${VAR}` are not re-scanned for further `${...}` placeholders. Values from
+  files and `APP_*` environment overrides are merged before substitution and are scanned, so pass
+  secrets that may contain literal `${` either via a `${SECRET_ENV}` reference or escaped as `$${`.
+- Strict substitution errors report the variable name, configuration path, or byte offset and do
+  not include values. Other loading errors outside strict substitution (such as `mofa`'s
+  type-coercion errors when overriding a typed field with an unparsable environment string) may
+  still include the offending raw value.
 
-Note the variable-name difference between the two modes:
+Note the differences between the two modes:
 
-| mode | environment variable pattern | path segment pattern | missing variable |
-|---|---|---|---|
-| lenient (default, `mofa`) | `[A-Z]+(_[A-Z]+)*` (letters only) | `[a-z]+(_[a-z]+)*` (letters only) | resolves to `""` |
-| strict (`strict_vars` / `strict_config_vars(true)`) | `[A-Z][A-Z0-9_]*` (digits allowed) | `[a-z][a-z0-9_]*` (digits allowed) | fails configuration load |
+| mode | environment variable pattern | path segment pattern | missing variable | malformed `${` / `$${` escape |
+|---|---|---|---|---|
+| lenient (default, `mofa`) | `[A-Z]+(_[A-Z]+)*` (letters only) | `[a-z]+(_[a-z]+)*` (letters only) | resolves to `""` | kept literal / no escape |
+| strict (`strict_vars` / `strict_config_vars(true)`) | `[A-Z][A-Z0-9_]*` (digits allowed) | `[a-z][a-z0-9_]*` (digits allowed) | fails configuration load | errors / `$${` emits `${` |
 
 Lenient mode leaves placeholders containing digits (such as `${S3_BUCKET}`) untouched, while strict
 mode resolves them.
@@ -1471,13 +1482,14 @@ let config: AppConfig = gotcha::config::toml::from_str(
 .expect("config deserializes");
 
 assert_eq!(config.api_key.expose(), "test-placeholder-token");
-assert_eq!(format!("{}", config.api_key), "***");
+assert_eq!(format!("{:?}", config.api_key), "***");
 assert!(!format!("{config:?}").contains("test-placeholder-token"));
 ```
 
-`Secret<T>` deserializes transparently from `T`, prints `***` for both `Debug` and `Display`, and
-intentionally omits `Serialize` and `Deref`; read the inner value explicitly with `.expose()` or
-`.into_inner()`.
+`Secret<T>` deserializes transparently from `T` (redacting deserialization errors so mistyped
+values are not echoed), prints `***` for `Debug`, and intentionally omits `Display`, `Serialize`,
+`Deref`, and `PartialEq` so accidental `format!("Bearer {}", secret)` fails at compile time rather
+than sending `***`. Read the inner value explicitly with `.expose()` or `.into_inner()`.
 
 ### Background Work
 

@@ -4,6 +4,7 @@
 //! parallel tests never race on process-wide environment state.
 
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use gotcha::axum::body::to_bytes;
 use gotcha::axum::http::Request;
@@ -125,6 +126,7 @@ set_ignores_default = "${GOTCHA_STRICT_TEST_SET:-${GOTCHA_STRICT_TEST_UNREACHED}
 url_default = "${GOTCHA_STRICT_TEST_UNSET:-http://127.0.0.1:8080/health}"
 json_default = '${GOTCHA_STRICT_TEST_UNSET:-{"ok":true}}'
 utf8_default = "${GOTCHA_STRICT_TEST_UNSET:-默认-fallback}"
+escaped_default = "${GOTCHA_STRICT_TEST_UNSET:-$${literal_id}}"
 nested_fallback_hit = "${GOTCHA_STRICT_TEST_FIRST:-${GOTCHA_STRICT_TEST_SECOND:-last}}"
 nested_fallback_default = "${GOTCHA_STRICT_TEST_FIRST:-${GOTCHA_STRICT_TEST_UNSET:-last}}"
 "#,
@@ -143,6 +145,7 @@ nested_fallback_default = "${GOTCHA_STRICT_TEST_FIRST:-${GOTCHA_STRICT_TEST_UNSE
             "url_default": "http://127.0.0.1:8080/health",
             "json_default": "{\"ok\":true}",
             "utf8_default": "默认-fallback",
+            "escaped_default": "${literal_id}",
             "nested_fallback_hit": "second-env",
             "nested_fallback_default": "last",
         })
@@ -154,6 +157,78 @@ nested_fallback_default = "${GOTCHA_STRICT_TEST_FIRST:-${GOTCHA_STRICT_TEST_UNSE
     let error = ConfigBuilder::new().file(&failing).strict_vars().build::<Value>().unwrap_err().to_string();
     assert!(error.contains("GOTCHA_STRICT_TEST_UNREACHED"), "{error}");
     assert!(error.contains("token"), "{error}");
+}
+
+#[test]
+fn strict_mode_supports_escaping_and_rejects_malformed_placeholders_without_leaking() {
+    if !in_child(
+        "strict_mode_supports_escaping_and_rejects_malformed_placeholders_without_leaking",
+        &[
+            ("GOTCHA_STRICT_TEST_REAL", "resolved-val"),
+            ("ESCAPP_PW", "p$${XYZ}q"),
+            ("APP_MALFORMED_PW", "p${SecretWord-1}q"),
+        ],
+        &["GOTCHA_STRICT_TEST_UNSET"],
+    ) {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Escaped `$${...}` produces literal `${...}` in files and env overrides.
+    let escaped = dir.path().join("escaped.toml");
+    std::fs::write(
+        &escaped,
+        r#"
+log_format = "$${remote_addr} $${status}"
+url_template = "/users/$${id}"
+mixed = "$${KEEP}_${GOTCHA_STRICT_TEST_REAL}"
+ref_tpl = "https://example.test${url_template}"
+"#,
+    )
+    .unwrap();
+    let loaded: Value = ConfigBuilder::new().file(&escaped).env("ESCAPP").strict_vars().build().expect("loads");
+    assert_eq!(loaded["log_format"], "${remote_addr} ${status}");
+    assert_eq!(loaded["url_template"], "/users/${id}");
+    assert_eq!(loaded["mixed"], "${KEEP}_resolved-val");
+    assert_eq!(loaded["ref_tpl"], "https://example.test/users/${id}");
+    assert_eq!(loaded["pw"], "p${XYZ}q");
+
+    // `APP_MALFORMED_PW` triggers a malformed error with path and byte offset, without leaking `SecretWord`.
+    let env_only = dir.path().join("env_only.toml");
+    std::fs::write(&env_only, "ok = \"yes\"\n").unwrap();
+    let env_err = ConfigBuilder::new()
+        .file(&env_only)
+        .env("APP")
+        .strict_vars()
+        .build::<Value>()
+        .unwrap_err()
+        .to_string();
+    assert!(env_err.contains("malformed_pw"), "{env_err}");
+    assert!(env_err.contains("byte offset 1"), "{env_err}");
+    assert!(!env_err.contains("SecretWord"), "env value fragment leaked: {env_err}");
+
+    // Malformed and unclosed `${` sequences in files fail without echoing any value fragment.
+    for (name, toml_body, expected_offset, forbidden) in [
+        ("missing_colon", "field = \"pre-${SecretNoColon-x}\"\n", "byte offset 4", "SecretNoColon"),
+        ("bad_op", "field = \"${SecretBadOp:x}\"\n", "byte offset 0", "SecretBadOp"),
+        ("mixed_case", "field = \"pw-${MixedSecret}\"\n", "byte offset 3", "MixedSecret"),
+        ("empty_braces", "field = \"${}\"\n", "byte offset 0", "{}"),
+        ("unclosed", "field = \"pw-${UnclosedSecret\"\n", "byte offset 3", "UnclosedSecret"),
+        (
+            "nested_malformed",
+            "field = \"${GOTCHA_STRICT_TEST_UNSET:-xx${NestedBad-1}}\"\n",
+            "byte offset 30",
+            "NestedBad",
+        ),
+    ] {
+        let file = dir.path().join(format!("{name}.toml"));
+        std::fs::write(&file, toml_body).unwrap();
+        let error = ConfigBuilder::new().file(&file).strict_vars().build::<Value>().unwrap_err().to_string();
+        assert!(error.contains("field"), "{name}: expected config path: {error}");
+        assert!(error.contains(expected_offset), "{name}: expected {expected_offset}: {error}");
+        assert!(!error.contains(forbidden), "{name}: leaked fragment '{forbidden}': {error}");
+    }
 }
 
 #[test]
@@ -195,9 +270,9 @@ target = "${s3_v2.endpoint}/files"
 }
 
 #[test]
-fn strict_mode_validates_path_variables_missing_type_and_cycles() {
+fn strict_mode_validates_path_variables_scalars_tables_and_cycles() {
     if !in_child(
-        "strict_mode_validates_path_variables_missing_type_and_cycles",
+        "strict_mode_validates_path_variables_scalars_tables_and_cycles",
         &[("GOTCHA_STRICT_TEST_HOST", "db.internal")],
         &[],
     ) {
@@ -206,21 +281,32 @@ fn strict_mode_validates_path_variables_missing_type_and_cycles() {
 
     let dir = tempfile::tempdir().unwrap();
 
-    // Forward reference (alphabetically earlier key referencing later key) + path defaults.
+    // Forward reference, path defaults, and scalar (integer/float/bool/datetime) interpolation.
     let ok_path = dir.path().join("paths_ok.toml");
     std::fs::write(
         &ok_path,
         r#"
-a_url = "postgres://${z_host}/app"
+a_url = "postgres://${z_host}:${database.port}/app?ssl=${database.ssl}&ratio=${database.ratio}&at=${database.created}"
+server_url = "http://${server.host}:${server.port}"
 fallback_missing = "${no_such.section:-default-path}"
 empty_base = ""
 fallback_empty = "${empty_base:-default-empty-path}"
 z_host = "${GOTCHA_STRICT_TEST_HOST}"
+
+[database]
+port = 5432
+ssl = true
+ratio = 1.5
+created = 2026-01-01T00:00:00Z
 "#,
     )
     .unwrap();
-    let loaded: Value = ConfigBuilder::new().file(&ok_path).strict_vars().build().expect("paths resolve");
-    assert_eq!(loaded["a_url"], "postgres://db.internal/app");
+    let loaded: Value = ConfigBuilder::framework_defaults().file(&ok_path).strict_vars().build().expect("loads");
+    assert_eq!(
+        loaded["a_url"],
+        "postgres://db.internal:5432/app?ssl=true&ratio=1.5&at=2026-01-01T00:00:00Z"
+    );
+    assert_eq!(loaded["server_url"], "http://127.0.0.1:3000");
     assert_eq!(loaded["fallback_missing"], "default-path");
     assert_eq!(loaded["fallback_empty"], "default-empty-path");
 
@@ -231,21 +317,42 @@ z_host = "${GOTCHA_STRICT_TEST_HOST}"
     assert!(error.contains("database.host"), "{error}");
     assert!(error.contains("database.url"), "{error}");
 
-    // Non-string path fails without printing the underlying value.
-    let wrong_type = dir.path().join("wrong_type.toml");
-    std::fs::write(&wrong_type, "[database]\nport = 54321\nurl = \"postgres://localhost:${database.port}\"\n").unwrap();
-    let error = ConfigBuilder::new().file(&wrong_type).strict_vars().build::<Value>().unwrap_err().to_string();
-    assert!(error.contains("database.port"), "{error}");
-    assert!(error.contains("database.url"), "{error}");
-    assert!(error.contains("integer"), "{error}");
-    assert!(!error.contains("54321"), "non-string value must not leak: {error}");
+    // Non-scalar paths (table and array) fail without leaking their contents.
+    let non_scalar = dir.path().join("non_scalar.toml");
+    std::fs::write(
+        &non_scalar,
+        r#"
+tags = ["fake-array-secret"]
+bad_table = "${database}"
+bad_array = "${tags}"
 
-    // Circular path reference fails cleanly instead of hanging.
+[database]
+secret = "fake-table-secret"
+"#,
+    )
+    .unwrap();
+    let error = ConfigBuilder::new().file(&non_scalar).strict_vars().build::<Value>().unwrap_err().to_string();
+    assert!(error.contains("database"), "{error}");
+    assert!(error.contains("bad_table"), "{error}");
+    assert!(error.contains("table"), "{error}");
+    assert!(error.contains("tags"), "{error}");
+    assert!(error.contains("bad_array"), "{error}");
+    assert!(error.contains("array"), "{error}");
+    assert!(!error.contains("fake-table-secret"), "table value leaked: {error}");
+    assert!(!error.contains("fake-array-secret"), "array value leaked: {error}");
+
+    // Mutual and self-referencing circular path references fail cleanly instead of hanging.
     let cycle = dir.path().join("cycle.toml");
     std::fs::write(&cycle, "a = \"${b}\"\nb = \"${a}\"\n").unwrap();
     let error = ConfigBuilder::new().file(&cycle).strict_vars().build::<Value>().unwrap_err().to_string();
     assert!(error.contains("circular"), "{error}");
     assert!(error.contains("a -> b -> a"), "{error}");
+
+    let self_cycle = dir.path().join("self_cycle.toml");
+    std::fs::write(&self_cycle, "looped = \"${looped}\"\n").unwrap();
+    let error = ConfigBuilder::new().file(&self_cycle).strict_vars().build::<Value>().unwrap_err().to_string();
+    assert!(error.contains("circular"), "{error}");
+    assert!(error.contains("looped -> looped"), "{error}");
 }
 
 #[test]
@@ -266,29 +373,47 @@ fn lenient_mode_remains_default_and_preserves_mofa_behavior() {
 missing_env = "prefix-${GOTCHA_STRICT_TEST_MISSING}-suffix"
 missing_path = "prefix-${missing.path}-suffix"
 digit_env = "${GOTCHA_STRICT_TEST_S3_BUCKET}"
+malformed = "${A-x} ${MixedCase} ${UNCLOSED"
 "#,
     )
     .unwrap();
 
-    // Default lenient mode resolves missing vars to empty strings and preserves mofa's letter-only
-    // variable name rule (digits are left literal).
-    let loaded: Value = ConfigBuilder::new().file(&path).enable_vars().build().expect("lenient loads");
+    // Default lenient mode resolves missing vars to empty strings and preserves mofa's exact
+    // letter-only regex and literal handling for unmatched `${...}` sequences.
+    let lenient_builder = ConfigBuilder::new().file(&path).enable_vars();
+    assert!(!lenient_builder.is_strict_vars());
+    let loaded: Value = lenient_builder.build().expect("lenient loads");
     assert_eq!(loaded["missing_env"], "prefix--suffix");
     assert_eq!(loaded["missing_path"], "prefix--suffix");
     assert_eq!(loaded["digit_env"], "${GOTCHA_STRICT_TEST_S3_BUCKET}");
+    assert_eq!(loaded["malformed"], "${A-x} ${MixedCase} ${UNCLOSED");
 
-    // `ConfigBuilder::from_state` starts in the default lenient mode and can opt back into strict.
+    // `is_strict_vars()` lets callers preserve strict mode across `state()` / `from_state()`.
     let strict_builder = ConfigBuilder::new().file(&path).strict_vars();
+    assert!(strict_builder.is_strict_vars());
+    let was_strict = strict_builder.is_strict_vars();
     let state = strict_builder.state();
-    assert!(ConfigBuilder::from_state(state.clone()).build::<Value>().is_ok());
-    assert!(ConfigBuilder::from_state(state).strict_vars().build::<Value>().is_err());
+
+    let restored = ConfigBuilder::from_state(state.clone());
+    assert!(!restored.is_strict_vars());
+    assert!(restored.build::<Value>().is_ok());
+
+    let mut restored_strict = ConfigBuilder::from_state(state);
+    if was_strict {
+        restored_strict = restored_strict.strict_vars();
+    }
+    assert!(restored_strict.is_strict_vars());
+    assert!(restored_strict.build::<Value>().is_err());
 }
 
 #[tokio::test]
 async fn gotcha_strict_config_vars_controls_startup_and_respects_policy_and_overrides() {
     if !in_child(
         "gotcha_strict_config_vars_controls_startup_and_respects_policy_and_overrides",
-        &[("APP_OVERRIDDEN", "from-app-env")],
+        &[
+            ("APP_OVERRIDDEN", "from-app-env"),
+            ("GOTCHA_STRICT_TEST_S3_BUCKET", "ignored-by-lenient"),
+        ],
         &["GOTCHA_STRICT_TEST_REQUIRED", "GOTCHA_STRICT_TEST_OVERRIDDEN"],
     ) {
         return;
@@ -301,6 +426,9 @@ async fn gotcha_strict_config_vars_controls_startup_and_respects_policy_and_over
     let overridden_file = dir.path().join("overridden.toml");
     std::fs::write(&overridden_file, "overridden = \"${GOTCHA_STRICT_TEST_OVERRIDDEN}\"\n").unwrap();
 
+    let digit_file = dir.path().join("digit_var.toml");
+    std::fs::write(&digit_file, "bucket = \"${GOTCHA_STRICT_TEST_S3_BUCKET}\"\n").unwrap();
+
     // Occupy a local port so passing config loading stops immediately at Bind instead of serving.
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = occupied.local_addr().unwrap();
@@ -308,6 +436,28 @@ async fn gotcha_strict_config_vars_controls_startup_and_respects_policy_and_over
     // Default (lenient) succeeds at config loading and reaches Bind.
     let err = Gotcha::new().with_file_config(&missing_file).listen_on(addr).await.unwrap_err();
     assert!(matches!(err, GotchaError::Bind { .. }), "lenient default should reach bind: {err}");
+
+    // Default `Gotcha` path preserves mofa's lenient letter-only rule (digits stay literal).
+    #[derive(Clone, Default, Deserialize)]
+    struct DigitCfg {
+        bucket: String,
+    }
+    let observed = Arc::new(Mutex::new(String::new()));
+    let seen = observed.clone();
+    let server = Gotcha::from_state_fn(move |cfg: Arc<ConfigWrapper<DigitCfg>>| {
+        let seen = seen.clone();
+        async move {
+            *seen.lock().unwrap() = cfg.bucket.clone();
+            Ok(())
+        }
+    })
+    .with_file_config(&digit_file)
+    .port(0)
+    .bind()
+    .await
+    .expect("default lenient binds cleanly");
+    drop(server);
+    assert_eq!(*observed.lock().unwrap(), "${GOTCHA_STRICT_TEST_S3_BUCKET}");
 
     // Enabling strict mode (before or after `with_file_config`) fails at config loading.
     for app in [
@@ -393,12 +543,12 @@ fn strict_mode_rejects_non_utf8_env_var_without_panicking() {
 }
 
 #[tokio::test]
-async fn secret_and_config_wrapper_redact_sensitive_values_in_debug_and_display() {
+async fn secret_and_config_wrapper_redact_sensitive_values_and_deserialization_errors() {
     const FAKE_TOKEN: &str = "fake-secret-value-for-redaction-test";
     const FAKE_OVERRIDE: &str = "fake-env-override-secret-value";
 
     if !in_child(
-        "secret_and_config_wrapper_redact_sensitive_values_in_debug_and_display",
+        "secret_and_config_wrapper_redact_sensitive_values_and_deserialization_errors",
         &[("GOTCHA_STRICT_TEST_API_KEY", FAKE_TOKEN), ("APP_OVERRIDE_KEY", FAKE_OVERRIDE)],
         &[],
     ) {
@@ -417,7 +567,6 @@ async fn secret_and_config_wrapper_redact_sensitive_values_in_debug_and_display(
     let secret = Secret::new(FAKE_TOKEN.to_string());
     assert_eq!(format!("{secret:?}"), "***");
     assert_eq!(format!("{secret:#?}"), "***");
-    assert_eq!(format!("{secret}"), "***");
     assert_eq!(secret.expose(), FAKE_TOKEN);
     assert_eq!(secret.clone().into_inner(), FAKE_TOKEN);
     assert_eq!(Secret::from(FAKE_TOKEN.to_string()).expose(), FAKE_TOKEN);
@@ -441,6 +590,36 @@ async fn secret_and_config_wrapper_redact_sensitive_values_in_debug_and_display(
     assert_eq!(wrapper.api_key.expose(), FAKE_TOKEN);
     assert_eq!(wrapper.override_key.expose(), FAKE_OVERRIDE);
     assert_eq!(wrapper.optional_key.as_ref().map(Secret::expose).map(String::as_str), Some(FAKE_TOKEN));
+
+    // Type-mismatch deserialization errors on `Secret<T>` must not echo the offending raw value.
+    #[derive(Deserialize)]
+    struct PinConfig {
+        #[allow(dead_code)]
+        pin: Secret<String>,
+    }
+    let bad_pin_file = dir.path().join("bad_pin.toml");
+    std::fs::write(&bad_pin_file, "pin = 987654321\n").unwrap();
+    let err = ConfigBuilder::new()
+        .file(&bad_pin_file)
+        .build::<ConfigWrapper<PinConfig>>()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("redacted"), "expected redacted error message: {err}");
+    assert!(!err.contains("987654321"), "numeric secret value leaked into error: {err}");
+
+    #[derive(Deserialize)]
+    struct NumericSecretConfig {
+        #[allow(dead_code)]
+        code: Secret<u64>,
+    }
+    let err = gotcha::config::toml::from_str::<NumericSecretConfig>("code = \"fake-non-numeric-secret-xyz\"\n")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("redacted"), "expected redacted error: {err}");
+    assert!(
+        !err.contains("fake-non-numeric-secret-xyz"),
+        "string secret value leaked into error: {err}"
+    );
 
     // Formatting the inner config redacts `Secret` fields while keeping non-secret fields visible.
     let app_debug = format!("{:?}", wrapper.app);
@@ -482,7 +661,7 @@ async fn secret_and_config_wrapper_redact_sensitive_values_in_debug_and_display(
 
     // `#[config]` extraction works with `Secret<String>` without requiring `Serialize`.
     async fn handler(State(cfg): State<AppConfig>) -> impl Responder {
-        format!("{}:{}", cfg.app_name, cfg.api_key)
+        format!("{}:{:?}", cfg.app_name, cfg.api_key)
     }
     let router = Gotcha::from_context(GotchaContext::new((), wrapper.clone()))
         .get("/check", handler)

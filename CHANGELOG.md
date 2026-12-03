@@ -16,18 +16,21 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   preserves JSON Schema Draft 2020-12 keywords valid in 3.1 (`contentMediaType`, `contentEncoding`,
   `contentSchema`, `anyOf` nullability, numeric exclusive bounds, and schema `examples`).
   ([#218](https://github.com/Kilerd/gotcha/pull/218))
-- Opt-in strict variable substitution via `ConfigBuilder::strict_vars()` and
-  `Gotcha::strict_config_vars(bool)` (defaults to `false` / lenient to preserve `0.5.x` behavior).
-  When enabled, unset `${VAR}` environment variables and missing, non-string, or circular
-  `${path.to.key}` configuration references fail loading with the variable name and configuration
-  path (and no values). Supports explicit fallbacks with `${VAR:-default}`, `${VAR:-}`, and
-  `${path:-default}` (used when unset or empty). Strict mode accepts digits in names
-  (`[A-Z][A-Z0-9_]*` and `[a-z][a-z0-9_]*`), whereas the default lenient mode continues to delegate
-  to `mofa`'s built-in processors (`[A-Z]+(_[A-Z]+)*` and `[a-z]+(_[a-z]+)*`) unchanged.
+- Opt-in strict variable substitution via `ConfigBuilder::strict_vars()`,
+  `ConfigBuilder::is_strict_vars()`, and `Gotcha::strict_config_vars(bool)` (defaults to `false` /
+  lenient to preserve `0.5.x` behavior). When enabled, unset `${VAR}` environment variables,
+  missing/non-scalar/circular `${path.to.key}` configuration references, and malformed or unclosed
+  `${` sequences fail loading with strict substitution errors that report variable names,
+  configuration paths, or byte offsets without including values. Supports explicit fallbacks
+  (`${VAR:-default}`, `${VAR:-}`, `${path:-default}` when unset or empty), scalar path
+  interpolation (integers, floats, booleans, datetimes), and `$${` escaping for literal `${`.
+  Strict mode accepts digits in names (`[A-Z][A-Z0-9_]*` and `[a-z][a-z0-9_]*`), whereas the
+  default lenient mode continues to delegate to `mofa`'s built-in processors (`[A-Z]+(_[A-Z]+)*`
+  and `[a-z]+(_[a-z]+)*`) unchanged.
 - `gotcha::config::Secret<T>` (re-exported at `gotcha::Secret` and `gotcha::prelude::Secret`) for
-  sensitive configuration fields. Deserializes transparently from `T`, always formats as `***` for
-  `Debug` and `Display`, omits `Serialize` and `Deref`, and exposes the inner value explicitly via
-  `expose()` and `into_inner()`.
+  sensitive configuration fields. Deserializes transparently from `T` with redacted deserialization
+  errors, always formats as `***` for `Debug`, deliberately omits `Display`, `Serialize`, `Deref`,
+  and `PartialEq`, and exposes the inner value explicitly via `expose()` and `into_inner()`.
 
 ### Changed
 

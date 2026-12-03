@@ -64,11 +64,13 @@ impl fmt::Debug for Redacted {
     }
 }
 
-/// A wrapper for sensitive configuration values whose [`Debug`](fmt::Debug) and
-/// [`Display`](fmt::Display) output is always redacted as `***`.
+/// A wrapper for sensitive configuration values whose [`Debug`](fmt::Debug) output is always
+/// redacted as `***`.
 ///
 /// `Secret<T>` deserializes transparently from `T`, so configuration files and environment
-/// overrides keep their plain representation:
+/// overrides keep their plain representation. If deserialization fails (for example due to a type
+/// mismatch), the error is replaced with a redacted message so invalid secret values are not
+/// echoed into startup logs or panic messages:
 ///
 /// ```rust
 /// use gotcha::config::Secret;
@@ -89,14 +91,15 @@ impl fmt::Debug for Redacted {
 /// .expect("config deserializes");
 ///
 /// assert_eq!(config.api_key.expose(), "test-placeholder-token");
-/// assert_eq!(format!("{}", config.api_key), "***");
+/// assert_eq!(format!("{:?}", config.api_key), "***");
 /// assert!(!format!("{config:?}").contains("test-placeholder-token"));
 /// ```
 ///
-/// `Secret<T>` deliberately does **not** implement [`Serialize`], [`Deref`](std::ops::Deref), or
-/// [`PartialEq`], so secrets are not accidentally serialized into HTTP responses, passed to
-/// formatting APIs, or compared without an explicit choice. Read the wrapped value explicitly with
-/// [`Self::expose`] or [`Self::into_inner`].
+/// `Secret<T>` deliberately does **not** implement [`Display`](fmt::Display), [`Serialize`],
+/// [`Deref`](std::ops::Deref), or [`PartialEq`]. Omitting `Display` keeps accidental credential
+/// formatting such as `format!("Bearer {}", secret)` a compile-time error instead of silently
+/// sending `***` at runtime. Read the wrapped value explicitly with [`Self::expose`] or
+/// [`Self::into_inner`].
 #[derive(Clone, Default)]
 pub struct Secret<T>(T);
 
@@ -129,18 +132,15 @@ impl<T> fmt::Debug for Secret<T> {
     }
 }
 
-impl<T> fmt::Display for Secret<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("***")
-    }
-}
-
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Secret<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        T::deserialize(deserializer).map(Self)
+        use serde::de::Error as _;
+        T::deserialize(deserializer)
+            .map(Self)
+            .map_err(|_| D::Error::custom("invalid value for secret field (value redacted)"))
     }
 }
 
@@ -304,8 +304,14 @@ impl Source for ConfigSource {
 /// A reusable configuration description, not a snapshot of loaded values.
 ///
 /// Sources are read in insertion order; later sources override earlier values. Cloning or
-/// restoring this state preserves that order, file requirements, variable substitution, and
-/// typed defaults. Defaults always stay beneath files and environment variables.
+/// restoring this state preserves that order, file requirements, lenient variable substitution,
+/// and typed defaults. Defaults always stay beneath files and environment variables.
+///
+/// Strict variable mode ([`ConfigBuilder::strict_vars`]) is held on [`ConfigBuilder`] rather than
+/// `ConfigState` so existing struct literals remain source-compatible; restoring a builder with
+/// [`ConfigBuilder::from_state`] starts in the default lenient mode. Check
+/// [`ConfigBuilder::is_strict_vars`] before calling [`ConfigBuilder::state`] if you need to
+/// preserve strict mode across a round-trip.
 #[derive(Clone, Debug, Default)]
 pub struct ConfigState {
     /// Configuration sources, in the order they were added.
@@ -376,7 +382,8 @@ impl ConfigBuilder {
     }
 
     /// Enable strict variable substitution, failing [`Self::build`] when any referenced
-    /// environment variable or configuration path variable is missing.
+    /// environment variable or configuration path variable is missing, or when a `${` sequence is
+    /// malformed or unclosed.
     ///
     /// This also enables variable substitution (as [`Self::enable_vars`] does). Supported
     /// placeholder forms:
@@ -387,23 +394,38 @@ impl ConfigBuilder {
     ///   when `VAR` is unset or empty. Defaults may nest other placeholders, such as
     ///   `${PRIMARY_HOST:-${FALLBACK_HOST:-127.0.0.1}}`.
     /// - `${path.to.key}` and `${path.to.key:-default}` — configuration path matching
-    ///   `[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*`. Fails if the path is missing, non-string, or
-    ///   circular.
+    ///   `[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*`. Strings and scalar values (integers, floats,
+    ///   booleans, and datetimes) are interpolated as strings; missing paths, tables, arrays, and
+    ///   circular references fail loading.
+    /// - `$${...}` — escapes a literal `${...}` (for example `/users/$${id}` becomes
+    ///   `/users/${id}`). Any unescaped `${` that does not form a valid placeholder fails loading.
     ///
     /// Unlike the default lenient mode (which delegates to `mofa`'s built-in processors and
     /// accepts only ASCII letters and single underscores such as `[A-Z]+(_[A-Z]+)*` and
     /// `[a-z]+(_[a-z]+)*`), strict mode also matches digits in names (such as `${S3_BUCKET}` or
-    /// `${db2.host}`) and does not re-scan resolved environment variable values for further
-    /// placeholders. Error messages name the missing variable and configuration path and never
-    /// include any values.
+    /// `${db2.host}`) and does not re-scan values fetched from `${VAR}` for further placeholders.
+    /// Strict substitution errors report the variable name, configuration path, or byte offset and
+    /// never include values; other errors outside strict substitution (such as `mofa`'s type
+    /// coercion errors when overriding a typed field with an unparsable environment string) may
+    /// still report the offending value.
     ///
     /// Because [`ConfigState`] keeps its public fields unchanged for backwards compatibility,
-    /// strict mode is not stored inside [`ConfigState`]; call `.strict_vars()` again after
-    /// [`Self::from_state`] if you need strict resolution on a restored builder.
+    /// strict mode is not stored inside [`ConfigState`]; check [`Self::is_strict_vars`] and call
+    /// `.strict_vars()` again after [`Self::from_state`] if you need strict resolution on a
+    /// restored builder.
     pub fn strict_vars(mut self) -> Self {
         self.state.enable_vars = true;
         self.strict_vars = true;
         self
+    }
+
+    /// Whether strict variable substitution is enabled on this builder.
+    ///
+    /// Because [`ConfigState`] does not store this flag, callers round-tripping through
+    /// [`Self::state`] and [`Self::from_state`] can read it here and re-apply
+    /// [`Self::strict_vars`] when needed.
+    pub fn is_strict_vars(&self) -> bool {
+        self.strict_vars
     }
 
     /// Set strict variable substitution without disabling `enable_vars` when turning it off.
