@@ -302,10 +302,7 @@ created = 2026-01-01T00:00:00Z
     )
     .unwrap();
     let loaded: Value = ConfigBuilder::framework_defaults().file(&ok_path).strict_vars().build().expect("loads");
-    assert_eq!(
-        loaded["a_url"],
-        "postgres://db.internal:5432/app?ssl=true&ratio=1.5&at=2026-01-01T00:00:00Z"
-    );
+    assert_eq!(loaded["a_url"], "postgres://db.internal:5432/app?ssl=true&ratio=1.5&at=2026-01-01T00:00:00Z");
     assert_eq!(loaded["server_url"], "http://127.0.0.1:3000");
     assert_eq!(loaded["fallback_missing"], "default-path");
     assert_eq!(loaded["fallback_empty"], "default-empty-path");
@@ -410,10 +407,7 @@ malformed = "${A-x} ${MixedCase} ${UNCLOSED"
 async fn gotcha_strict_config_vars_controls_startup_and_respects_policy_and_overrides() {
     if !in_child(
         "gotcha_strict_config_vars_controls_startup_and_respects_policy_and_overrides",
-        &[
-            ("APP_OVERRIDDEN", "from-app-env"),
-            ("GOTCHA_STRICT_TEST_S3_BUCKET", "ignored-by-lenient"),
-        ],
+        &[("APP_OVERRIDDEN", "from-app-env"), ("GOTCHA_STRICT_TEST_S3_BUCKET", "ignored-by-lenient")],
         &["GOTCHA_STRICT_TEST_REQUIRED", "GOTCHA_STRICT_TEST_OVERRIDDEN"],
     ) {
         return;
@@ -607,7 +601,7 @@ async fn secret_and_config_wrapper_redact_sensitive_values_and_deserialization_e
     assert!(err.contains("redacted"), "expected redacted error message: {err}");
     assert!(!err.contains("987654321"), "numeric secret value leaked into error: {err}");
 
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize)]
     struct NumericSecretConfig {
         #[allow(dead_code)]
         code: Secret<u64>,
@@ -616,10 +610,7 @@ async fn secret_and_config_wrapper_redact_sensitive_values_and_deserialization_e
         .unwrap_err()
         .to_string();
     assert!(err.contains("redacted"), "expected redacted error: {err}");
-    assert!(
-        !err.contains("fake-non-numeric-secret-xyz"),
-        "string secret value leaked into error: {err}"
-    );
+    assert!(!err.contains("fake-non-numeric-secret-xyz"), "string secret value leaked into error: {err}");
 
     // Formatting the inner config redacts `Secret` fields while keeping non-secret fields visible.
     let app_debug = format!("{:?}", wrapper.app);
