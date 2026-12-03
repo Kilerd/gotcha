@@ -625,8 +625,7 @@ async fn secret_and_config_wrapper_redact_sensitive_values_and_deserialization_e
     // Note: `toml::from_str`'s `Display` echoes the raw input line from source text, while
     // `err.message()` holds the redacted serde message (and `ConfigBuilder::build` deserializes
     // from `toml::Value`, so it never prints raw TOML source lines).
-    let toml_err = gotcha::config::toml::from_str::<NumericSecretConfig>("code = \"fake-toml-secret-xyz\"\n")
-        .unwrap_err();
+    let toml_err = gotcha::config::toml::from_str::<NumericSecretConfig>("code = \"fake-toml-secret-xyz\"\n").unwrap_err();
     assert!(toml_err.message().contains("redacted"), "{}", toml_err.message());
     assert!(!toml_err.message().contains("fake-toml-secret-xyz"), "{}", toml_err.message());
 
