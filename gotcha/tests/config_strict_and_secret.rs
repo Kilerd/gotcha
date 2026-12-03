@@ -606,11 +606,29 @@ async fn secret_and_config_wrapper_redact_sensitive_values_and_deserialization_e
         #[allow(dead_code)]
         code: Secret<u64>,
     }
-    let err = gotcha::config::toml::from_str::<NumericSecretConfig>("code = \"fake-non-numeric-secret-xyz\"\n")
+    let bad_code_file = dir.path().join("bad_code.toml");
+    std::fs::write(&bad_code_file, "code = \"fake-non-numeric-secret-xyz\"\n").unwrap();
+    let err = ConfigBuilder::new()
+        .file(&bad_code_file)
+        .build::<ConfigWrapper<NumericSecretConfig>>()
         .unwrap_err()
         .to_string();
     assert!(err.contains("redacted"), "expected redacted error: {err}");
     assert!(!err.contains("fake-non-numeric-secret-xyz"), "string secret value leaked into error: {err}");
+
+    let json_err = serde_json::from_str::<NumericSecretConfig>(r#"{"code":"fake-json-secret-xyz"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(json_err.contains("redacted"), "expected redacted json error: {json_err}");
+    assert!(!json_err.contains("fake-json-secret-xyz"), "json secret value leaked: {json_err}");
+
+    // Note: `toml::from_str`'s `Display` echoes the raw input line from source text, while
+    // `err.message()` holds the redacted serde message (and `ConfigBuilder::build` deserializes
+    // from `toml::Value`, so it never prints raw TOML source lines).
+    let toml_err = gotcha::config::toml::from_str::<NumericSecretConfig>("code = \"fake-toml-secret-xyz\"\n")
+        .unwrap_err();
+    assert!(toml_err.message().contains("redacted"), "{}", toml_err.message());
+    assert!(!toml_err.message().contains("fake-toml-secret-xyz"), "{}", toml_err.message());
 
     // Formatting the inner config redacts `Secret` fields while keeping non-secret fields visible.
     let app_debug = format!("{:?}", wrapper.app);
