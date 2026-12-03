@@ -1436,9 +1436,10 @@ In strict mode:
   values (integers, floats, booleans, and datetimes) are interpolated as strings, while missing
   paths, tables, arrays, and circular references fail loading.
 - `$${...}` escapes a literal `${...}` (for example `url_template = "/users/$${id}"` resolves to
-  `"/users/${id}"`). Any unescaped `${` that does not form a valid placeholder (such as
-  `${API_KEY-x}` or an unclosed `${API_KEY`) fails loading with the config path and byte offset
-  without echoing any value fragment.
+  `"/users/${id}"`). Because `$${` starts an escape, a literal `$` immediately before an expanded
+  placeholder cannot be written as `$${X}`; write `${DOLLAR:-$}${X}` instead. Any unescaped `${`
+  that does not form a valid placeholder (such as `${API_KEY-x}` or an unclosed `${API_KEY`) fails
+  loading with the config path and byte offset without echoing any value fragment.
 - Values resolved from `${VAR}` are not re-scanned for further `${...}` placeholders. Values from
   files and `APP_*` environment overrides are merged before substitution and are scanned, so pass
   secrets that may contain literal `${` either via a `${SECRET_ENV}` reference or escaped as `$${`.
@@ -1489,7 +1490,9 @@ assert!(!format!("{config:?}").contains("test-placeholder-token"));
 `Secret<T>` deserializes transparently from `T` (redacting deserialization errors so mistyped
 values are not echoed), prints `***` for `Debug`, and intentionally omits `Display`, `Serialize`,
 `Deref`, and `PartialEq` so accidental `format!("Bearer {}", secret)` fails at compile time rather
-than sending `***`. Read the inner value explicitly with `.expose()` or `.into_inner()`.
+than sending `***`. Read the inner value explicitly with `.expose()` or `.into_inner()`. Note that
+`Secret<T>` does **not** zeroize memory on drop; wrap a zeroizing type or use a crate such as
+`zeroize` / `secrecy` when memory zeroization is required.
 
 ### Background Work
 

@@ -100,6 +100,9 @@ impl fmt::Debug for Redacted {
 /// formatting such as `format!("Bearer {}", secret)` a compile-time error instead of silently
 /// sending `***` at runtime. Read the wrapped value explicitly with [`Self::expose`] or
 /// [`Self::into_inner`].
+///
+/// Note that `Secret<T>` does **not** zeroize memory on drop; if you need memory zeroization,
+/// wrap a zeroizing inner type or use a dedicated crate such as `zeroize` or `secrecy`.
 #[derive(Clone, Default)]
 pub struct Secret<T>(T);
 
