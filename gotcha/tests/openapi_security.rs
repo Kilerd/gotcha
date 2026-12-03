@@ -12,7 +12,8 @@ use gotcha::axum::body::{to_bytes, Body};
 use gotcha::axum::http::{Request, StatusCode};
 use gotcha::oas::{OauthFlow, OauthFlows, ParameterIn, Referenceable, SecurityRequirement, SecurityType};
 use gotcha::{
-    api, ConfigWrapper, EmptyConfig, Gotcha, GotchaApp, GotchaContext, GotchaResult, GotchaRouter, Json, OpenApiEndpoints, Schematic, SecuritySchemeBuilder,
+    api, ConfigWrapper, EmptyConfig, Gotcha, GotchaApp, GotchaContext, GotchaResult, GotchaRouter, Json, OpenApiEndpoints, OpenApiVersion, Schematic,
+    SecuritySchemeBuilder,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -145,6 +146,12 @@ fn sample_app() -> Gotcha {
         .post("/admin/tiered", tiered_scopes)
 }
 
+fn openapi_3_1_validator() -> jsonschema::Validator {
+    // Official OpenAPI 3.1.0 JSON Schema (https://spec.openapis.org/oas/3.1/schema/2022-10-07).
+    let schema: Value = serde_json::from_str(include_str!("fixtures/openapi_3_1_schema.json")).unwrap();
+    jsonschema::validator_for(&schema).expect("official OpenAPI 3.1.0 schema compiles")
+}
+
 fn openapi_3_2_validator() -> jsonschema::Validator {
     // Official OpenAPI 3.2.0 JSON Schema (https://spec.openapis.org/oas/3.2/schema/2025-09-17).
     let schema: Value = serde_json::from_str(include_str!("fixtures/openapi_3_2_schema.json")).unwrap();
@@ -169,6 +176,42 @@ fn security_document_matches_snapshot_and_validates_against_official_schema() {
         !validator.is_valid(&invalid_oauth),
         "raw oas 0.3 clientCredentials must fail official OpenAPI 3.2.0 schema"
     );
+}
+
+#[test]
+fn v3_1_security_document_preserves_schemes_and_validates_against_official_3_1_schema() {
+    let spec = serde_json::to_value(
+        sample_app()
+            .openapi_version(OpenApiVersion::V3_1)
+            .openapi(|mut doc| {
+                // Confirm `apply_version` strips 3.2-only root `$self` added by transforms while
+                // keeping `components.securitySchemes` and operation `security` intact for validation.
+                doc.extras
+                    .get_or_insert_default()
+                    .insert("$self".into(), Value::String("https://api.example.com/openapi.json".into()));
+                doc
+            })
+            .try_into_openapi()
+            .expect("OpenAPI 3.1 document with security schemes builds cleanly"),
+    )
+    .unwrap();
+
+    assert_eq!(spec["openapi"], "3.1.0");
+    assert!(spec.get("$self").is_none(), "3.2-only root $self must be stripped in 3.1 mode");
+    assert_eq!(spec["paths"]["/login"]["post"]["security"], json!([]));
+    assert_eq!(spec["paths"]["/catalog"]["get"]["security"], json!([{}]));
+    assert_eq!(
+        spec["paths"]["/records/compound"]["post"]["security"],
+        json!([
+            {"apiKeyHeader": [], "bearerAuth": []},
+            {"oauth2": ["read:records"], "sessionCookie": []},
+            {}
+        ])
+    );
+
+    let validator = openapi_3_1_validator();
+    let errors: Vec<String> = validator.iter_errors(&spec).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "OpenAPI 3.1.0 schema validation failed:\n{}", errors.join("\n"));
 }
 
 fn oas_client_credentials_scheme() -> gotcha::oas::SecurityScheme {
