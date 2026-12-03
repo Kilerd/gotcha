@@ -1297,9 +1297,12 @@ The server settings are their own extractor, `State<ServerConfig>`; `State<Confi
 still gives you both at once and derefs to your config.
 
 Configuration supports:
-- Environment variable resolution inside values: `${ENV_VAR}`. An unset variable resolves to
-  an empty string.
-- Path variable resolution: `${app.database.name}`. A missing path resolves to an empty string.
+- Environment variable resolution inside values: `${ENV_VAR}`. By default (lenient mode), an unset
+  variable resolves to an empty string; opt into strict mode with `.strict_config_vars(true)` or
+  `ConfigBuilder::strict_vars()` to fail on missing variables instead.
+- Path variable resolution: `${database.name}`. By default, a missing path resolves to an empty
+  string; strict mode interpolates strings and scalars (integers, floats, booleans, datetimes) and
+  fails on missing, non-scalar (table/array), or circular paths.
 - Profile-based overrides via `GOTCHA_ACTIVE_PROFILE` environment variable
 - Environment overrides with the `APP_` prefix, where `__` separates nested sections:
 
@@ -1404,6 +1407,92 @@ let app = Gotcha::new().load_config(|| async {
 ```
 
 The same loader also works in a `GotchaApp::config()` override.
+
+#### Strict variable substitution
+
+By default, variable substitution uses `mofa`'s lenient processors so existing applications keep
+their exact behavior: unset placeholders resolve to `""`. To catch missing environment variables at
+startup (rather than silently loading empty strings), opt into strict mode:
+
+```rust,no_run
+use gotcha::config::{ConfigBuilder, ConfigWrapper};
+use gotcha::{EmptyConfig, Gotcha};
+
+// On the builder's automatic / `with_*` configuration sources:
+let app = Gotcha::new().strict_config_vars(true);
+
+// Or on a `ConfigBuilder` directly (inside `build_config`, `load_config`, or standalone):
+let config: ConfigWrapper<EmptyConfig> = ConfigBuilder::standard()
+    .strict_vars()
+    .build()
+    .expect("all referenced variables are set");
+```
+
+In strict mode:
+- `${VAR}` fails if `VAR` is unset or not valid UTF-8.
+- `${VAR:-default}` and `${VAR:-}` supply an explicit fallback used when `VAR` is unset or empty
+  (defaults may nest other placeholders, e.g. `${PRIMARY_HOST:-${FALLBACK_HOST:-127.0.0.1}}`).
+- `${path.to.key}` and `${path.to.key:-default}` resolve configuration paths: strings and scalar
+  values (integers, floats, booleans, and datetimes) are interpolated as strings, while missing
+  paths, tables, arrays, and circular references fail loading.
+- `$${...}` escapes a literal `${...}` (for example `url_template = "/users/$${id}"` resolves to
+  `"/users/${id}"`). Because `$${` starts an escape, a literal `$` immediately before an expanded
+  placeholder cannot be written as `$${X}`; write `${DOLLAR:-$}${X}` instead. Any unescaped `${`
+  that does not form a valid placeholder (such as `${API_KEY-x}` or an unclosed `${API_KEY`) fails
+  loading with the config path and byte offset without echoing any value fragment.
+- Values resolved from `${VAR}` are not re-scanned for further `${...}` placeholders. Values from
+  files and `APP_*` environment overrides are merged before substitution and are scanned, so pass
+  secrets that may contain literal `${` either via a `${SECRET_ENV}` reference or escaped as `$${`.
+- Strict substitution errors report the variable name, configuration path, or byte offset and do
+  not include values. Other loading errors outside strict substitution (such as `mofa`'s
+  type-coercion errors when overriding a typed field with an unparsable environment string) may
+  still include the offending raw value.
+
+Note the differences between the two modes:
+
+| mode | environment variable pattern | path segment pattern | missing variable | malformed `${` / `$${` escape |
+|---|---|---|---|---|
+| lenient (default, `mofa`) | `[A-Z]+(_[A-Z]+)*` (letters only) | `[a-z]+(_[a-z]+)*` (letters only) | resolves to `""` | kept literal / no escape |
+| strict (`strict_vars` / `strict_config_vars(true)`) | `[A-Z][A-Z0-9_]*` (digits allowed) | `[a-z][a-z0-9_]*` (digits allowed) | fails configuration load | errors / `$${` emits `${` |
+
+Lenient mode leaves placeholders containing digits (such as `${S3_BUCKET}`) untouched, while strict
+mode resolves them.
+
+#### Redacting secrets
+
+`ConfigWrapper<T>`'s `Debug` implementation prints `[server]` and redacts `app` as `***`, so
+logging the wrapper never exposes application settings. Wrap sensitive fields in `Secret<T>` so
+formatting `config.app` or `State<YourConfig>` (extracted via `#[config]`) redacts them as well:
+
+```rust
+use gotcha::prelude::*;
+
+#[config]
+#[derive(Clone, Debug, Deserialize)]
+struct AppConfig {
+    app_name: String,
+    api_key: Secret<String>,
+}
+
+let config: AppConfig = gotcha::config::toml::from_str(
+    r#"
+    app_name = "demo"
+    api_key = "test-placeholder-token"
+    "#,
+)
+.expect("config deserializes");
+
+assert_eq!(config.api_key.expose(), "test-placeholder-token");
+assert_eq!(format!("{:?}", config.api_key), "***");
+assert!(!format!("{config:?}").contains("test-placeholder-token"));
+```
+
+`Secret<T>` deserializes transparently from `T` (redacting deserialization errors so mistyped
+values are not echoed), prints `***` for `Debug`, and intentionally omits `Display`, `Serialize`,
+`Deref`, and `PartialEq` so accidental `format!("Bearer {}", secret)` fails at compile time rather
+than sending `***`. Read the inner value explicitly with `.expose()` or `.into_inner()`. Note that
+`Secret<T>` does **not** zeroize memory on drop; wrap a zeroizing type or use a crate such as
+`zeroize` / `secrecy` when memory zeroization is required.
 
 ### Background Work
 
