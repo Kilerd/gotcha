@@ -308,7 +308,7 @@ Add Gotcha to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-gotcha = "0.5"
+gotcha = "0.6"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
 ```
@@ -322,7 +322,7 @@ Enable additional features as needed:
 
 ```toml
 [dependencies]
-gotcha = { version = "0.5", features = ["openapi", "prometheus", "cors", "static_files", "task"] }
+gotcha = { version = "0.6", features = ["openapi", "prometheus", "cors", "static_files", "task"] }
 ```
 
 Available features:

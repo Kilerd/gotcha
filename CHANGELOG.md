@@ -3,7 +3,11 @@
 All notable changes to Gotcha are documented in this file, in the format of [Keep a
 Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-04
+
+`gotcha`, `gotcha_core` and `gotcha_macro` are released together and require each other at exactly
+`=0.6.0`. To upgrade from 0.5, read [the migration
+guide](MIGRATION.md#05--06-security-schemes-and-operablesecurity).
 
 ### Breaking
 
@@ -13,7 +17,7 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   and `SecurityAlternative` are `#[non_exhaustive]` and constructed via `const fn` constructors
   (`OperationSecurity::scheme`, `OperationSecurity::new`, `SecurityAlternative::all`,
   `SecurityAlternative::OPTIONAL`). Manual `Operable` struct literals must be updated.
-  [Guide](MIGRATION.md#unreleased-security-schemes-and-operable-security)
+  [Guide](MIGRATION.md#05--06-security-schemes-and-operablesecurity)
   ([#219](https://github.com/Kilerd/gotcha/pull/219))
 - OpenAPI security validation now runs on router assembly (`run`, `bind`, `into_router`,
   `build_router`) as well as document export (`try_into_openapi`, `into_openapi`,
@@ -26,12 +30,12 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   a `tracing::warn!` if their shape has validation issues. When documentation endpoints are
   disabled, `.openapi(..)` transforms are never run: missing builder schemes fail startup if no
   transforms are registered and emit a `tracing::warn!` if transforms are present.
-  [Guide](MIGRATION.md#unreleased-security-schemes-and-operable-security)
+  [Guide](MIGRATION.md#05--06-security-schemes-and-operablesecurity)
   ([#219](https://github.com/Kilerd/gotcha/pull/219))
 - `#[api(security ...)]` now validates security scheme names at compile time against OpenAPI's
   Components Object key alphabet (`[A-Za-z0-9._-]+`); previously accepted names containing spaces
   or other characters now fail to compile.
-  [Guide](MIGRATION.md#unreleased-security-schemes-and-operable-security)
+  [Guide](MIGRATION.md#05--06-security-schemes-and-operablesecurity)
   ([#219](https://github.com/Kilerd/gotcha/pull/219))
 
 ### Added
@@ -56,10 +60,12 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   Strict mode accepts digits in names (`[A-Z][A-Z0-9_]*` and `[a-z][a-z0-9_]*`), whereas the
   default lenient mode continues to delegate to `mofa`'s built-in processors (`[A-Z]+(_[A-Z]+)*`
   and `[a-z]+(_[a-z]+)*`) unchanged.
+  ([#221](https://github.com/Kilerd/gotcha/pull/221))
 - `gotcha::config::Secret<T>` (re-exported at `gotcha::Secret` and `gotcha::prelude::Secret`) for
   sensitive configuration fields. Deserializes transparently from `T` with redacted deserialization
   errors, always formats as `***` for `Debug`, deliberately omits `Display`, `Serialize`, `Deref`,
   and `PartialEq`, and exposes the inner value explicitly via `expose()` and `into_inner()`.
+  ([#221](https://github.com/Kilerd/gotcha/pull/221))
 - `#[api(security(...))]` now supports multiple alternative security schemes (OR semantics),
   per-scheme scopes, compound AND requirements (`all(...)`), optional anonymous access (`optional`
   → `{}`), and explicit public overrides (`none` → `[]`), e.g.
@@ -80,7 +86,7 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `ConfigWrapper<T>` now implements `Debug` manually to print `server` and redact `app` as `***`
   (without requiring `T: Debug`), preventing accidental secret leaks when logging a
-  `ConfigWrapper`.
+  `ConfigWrapper`. ([#221](https://github.com/Kilerd/gotcha/pull/221))
 
 ## [0.5.3] - 2026-11-09
 
@@ -527,7 +533,7 @@ CI, test, documentation and refactoring changes with no visible effect are omitt
 
 Changes before 0.5.0 are in [MIGRATION.md](MIGRATION.md) and the git history.
 
-[Unreleased]: https://github.com/Kilerd/gotcha/compare/v0.5.3...HEAD
+[0.6.0]: https://github.com/Kilerd/gotcha/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/Kilerd/gotcha/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/Kilerd/gotcha/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Kilerd/gotcha/compare/v0.5.0...v0.5.1
