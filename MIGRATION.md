@@ -1,6 +1,6 @@
 # Migration Guide
 
-- [Unreleased: security schemes and `Operable::security`](#unreleased-security-schemes-and-operable-security)
+- [0.5 → 0.6: security schemes and `Operable::security`](#05--06-security-schemes-and-operablesecurity)
 - [0.4 → 0.5](#04--05) — start here: what most applications change, then every change
   - [built-in extractors report provider keys](#04--05-built-in-extractors-report-provider-keys)
   - [additive configuration sources](#04--05-additive-configuration-sources)
@@ -51,7 +51,7 @@
 
 ---
 
-# Unreleased: security schemes and `Operable::security`
+# 0.5 → 0.6: security schemes and `Operable::security`
 
 This change affects four groups of existing applications:
 
